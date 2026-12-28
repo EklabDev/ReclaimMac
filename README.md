@@ -3,7 +3,7 @@
 A free storage cleaner for Mac, with first-class support for developers. See [PLAN.md](PLAN.md).
 
 **Status:** phases 1 to 7 of the plan are built. Nothing is removed until you confirm it in the review sheet.
-A public release still needs an Apple Developer ID certificate: see [docs/RELEASE.md](docs/RELEASE.md).
+Pushing a version tag publishes a release: see [docs/RELEASE.md](docs/RELEASE.md).
 
 - **Developer:** build folders, `node_modules`, package caches, simulators and containers, cleaned with their own tools
 - **System:** caches, logs, temporary files, mail attachments, device backups, and what makes up System Data

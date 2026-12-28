@@ -1,0 +1,73 @@
+# Builds ReclaimMac and puts it on the release page of a tag.
+#   git tag 1.1 && git push origin 1.1
+# A tag with a dash, such as 1.2.0-rc-1, becomes a pre-release.
+# To run a tag again: "Re-run jobs" on its run in the Actions tab.
+name: Release
+
+on:
+  push:
+    tags: ["[0-9]*", "v[0-9]*"]
+
+permissions:
+  contents: write
+
+concurrency: release-${{ github.ref_name }}
+
+jobs:
+  release:
+    runs-on: macos-26 # Apple silicon
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.ref_name }}
+      # Signed without an Apple Developer ID, so macOS asks once before the first start.
+      APPLE_SIGNING_IDENTITY: "-"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that the tag matches the app's version
+        run: |
+          version=$(jq -r .version src-tauri/tauri.conf.json)
+          wanted=${TAG#v}
+          while [[ $wanted != *.*.* ]]; do wanted+=.0; done
+          if [[ $wanted != "$version" ]]; then
+            echo "::error::Tag $TAG does not match version $version in src-tauri/tauri.conf.json"
+            exit 1
+          fi
+          echo "DMG=ReclaimMac-$version-mac-arm64.dmg" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - name: Install packages
+        run: |
+          npm install --global pnpm@10.29.2
+          pnpm install --frozen-lockfile
+
+      - name: Test
+        run: cargo test --release --locked --workspace --no-fail-fast
+
+      - name: Build the app
+        run: pnpm tauri build --bundles app,dmg -- --locked
+
+      - name: Check and name the files
+        run: |
+          codesign --verify --deep --strict target/release/bundle/macos/ReclaimMac.app
+          mv target/release/bundle/dmg/*.dmg "$DMG"
+          shasum -a 256 "$DMG" | tee "$DMG.sha256"
+
+      - name: Put it on the release page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          For Macs with Apple silicon and macOS 14 or later.
+
+          Open the DMG and drag ReclaimMac to Applications. The app is not notarized by Apple, so the first start is blocked: open System Settings > Privacy & Security and click "Open Anyway".
+          NOTES
+          kind=()
+          if [[ $TAG == *-* ]]; then kind=(--prerelease --latest=false); fi
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" ${kind[@]+"${kind[@]}"} --verify-tag --title "ReclaimMac ${TAG#v}" --notes-file notes.md --generate-notes
+          fi
+          gh release upload "$TAG" "$DMG" "$DMG.sha256" --clobber
