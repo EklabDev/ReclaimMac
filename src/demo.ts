@@ -63,6 +63,7 @@ const groups: Group[] = [
   g("maven", "developer", "Maven", "ReclaimMac can't clean this yet", "", "review", [[".m2", 0.5, 400]]),
   g("caches", "system", "App caches", "Apps rebuild these as you use them", "Direct removal", "safe", [["Library/Caches/Browser", 9, 8], ["Library/Caches/Electron", 1.6, 300]]),
   g("applemail", "system", "Apple Mail", "Deleting its files could damage your mail. In Mail, choose Mailbox, then Erase Deleted Items or Erase Junk Mail. This also removes them from the server", "", "personal", [["Library/Mail", 3, 10]]),
+  g("sharedtemp", "system", "Shared temporary files", "Working files that tools such as Claude Code left in /tmp", "Direct removal", "review", [["../../private/tmp/demo-build", 22, 5]]),
   g("logs", "system", "App logs and crash reports", "Entries older than 7 days", "Direct removal", "safe", [["Library/Logs/Editor", 0.4, 40]]),
   g("large", "files", "Large and old files", "Over 100 MB and unchanged for 6 months", "Move to Trash", "personal", [["Movies/trip-2023.mov", 14, 1100], ["Movies/screen-recording.mov", 6, 420]]),
 ].sort((a, b) => b.size - a.size);
@@ -76,10 +77,11 @@ export async function scan(onTick: (t: Tick) => void): Promise<Summary> {
 }
 
 const systemData: Part[] = [
-  { name: "Developer tools", detail: "Package caches, simulators and containers", size: 121 * GB, screen: "developer" },
-  { name: "Data stored by apps", detail: "Settings, documents and databases kept in Library", size: 74 * GB, screen: "apps" },
-  { name: "Caches, logs and temporary files", detail: "Listed above", size: 11 * GB, screen: null },
-  { name: "Sleep image and virtual memory", detail: "Managed by macOS. A restart may shrink it", size: 2.1 * GB, screen: null },
+  { name: "Developer tools", detail: "Package caches, simulators and containers", size: 121 * GB, screen: "developer", id: null },
+  { name: "Data stored by apps", detail: "Settings, documents and databases kept in Library", size: 74 * GB, screen: "apps", id: null },
+  { name: "Caches, logs and temporary files", detail: "Listed above", size: 11 * GB, screen: null, id: null },
+  { name: "macOS activity logs", detail: "macOS limits their size and removes the oldest itself", size: 3 * GB, screen: "map", id: [0, 0] },
+  { name: "Sleep image and virtual memory", detail: "Managed by macOS. A restart may shrink it", size: 2.1 * GB, screen: null, id: null },
 ];
 const extra: Group[] = [];
 const keep = (list: Group[]) => { extra.push(...list); return list; };

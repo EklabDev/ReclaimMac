@@ -11,6 +11,8 @@ pub struct Env {
     pub bins: Vec<PathBuf>,
     /// This user's temporary folder.
     pub temp: PathBuf,
+    /// The temporary folder every program on this Mac shares.
+    pub shared_temp: PathBuf,
     /// Also judge temporary files by when they were put there. Only tests turn this off.
     pub strict_temp: bool,
     /// Folders that hold applications.
@@ -50,7 +52,7 @@ impl Env {
             "/Applications/Ollama.app/Contents/Resources", "/usr/bin", "/bin", "/usr/sbin", "/sbin",
         ].map(PathBuf::from));
         let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap_or_default();
-        Env { home: home.into(), bins, temp, strict_temp: true,
+        Env { home: home.into(), bins, temp, shared_temp: "/private/tmp".into(), strict_temp: true,
             apps: vec!["/Applications".into(), home.join("Applications")],
             launch: vec![(home.join("Library/LaunchAgents"), false), ("/Library/LaunchAgents".into(), true), ("/Library/LaunchDaemons".into(), true)],
         }

@@ -25,5 +25,5 @@ pub use image::thumbnail;
 pub use photos::photos;
 pub use policy::{Bin, Kind};
 pub use probe::probe;
-pub use system::{full_disk_access, system_data, temporary, Part};
+pub use system::{shared_temporary, full_disk_access, system_data, temporary, Part};
 pub use tools::Env;

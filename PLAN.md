@@ -156,6 +156,7 @@ Folders it can't read are reported, not hidden. APFS copies can share storage, s
 | App logs and crash reports | `~/Library/Logs`, `/Library/Logs` | Older than 7 days by default; system-wide ones need the administrator prompt |
 | macOS logs | `/private/var/log`, `/private/var/db/diagnostics`, `uuidtext` | Shown, not deleted: macOS rotates them. Clearing them (`log erase --all`) is an advanced option, never preselected |
 | Temporary files | This user's `/private/var/folders` area | Only items over 3 days old that no process has open |
+| Shared temporary files | `/private/tmp`, with Claude Code's folder split into sessions | Never preselected; blocked if anything inside changed in the last day |
 | Trash | `~/.Trash` | Shows size; emptying is always a separate confirmation |
 | Local Time Machine snapshots | `tmutil listlocalsnapshots` | Shown only; macOS frees them when space is needed. None exist here |
 

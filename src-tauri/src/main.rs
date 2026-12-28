@@ -96,10 +96,12 @@ async fn start_scan(app: tauri::AppHandle, state: State<'_, AppState>, scope: Sc
                 let env = Env::new(&home);
                 let mut groups = cleanup::findings(&scan, &home_in_scan, &home);
                 let temp = cleanup::temporary(&env);
+                let shared = cleanup::shared_temporary(&env);
                 let parts = scanner::volume(Path::new(DATA)).map(|v| {
-                    cleanup::system_data(&scan, &groups, temp.as_ref().map_or(0, |t| t.size), &home_in_scan, &home, v)
+                    cleanup::system_data(&scan, &groups, temp.as_ref().map_or(0, |t| t.size), shared.as_ref().map_or(0, |t| t.size), &home_in_scan, &home, v)
                 });
                 groups.extend(temp);
+                groups.extend(shared);
                 cleanup::probe(&mut groups, &env);
                 (scan, groups, parts.unwrap_or_default())
             })

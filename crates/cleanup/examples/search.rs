@@ -1,4 +1,4 @@
-//! Read-only: lists what the on-demand searches find. `search apps|temp|duplicates|photos`
+//! Read-only: lists what the on-demand searches find. `search apps|temp|shared|duplicates|photos`
 //! The two file searches stop after a minute.
 
 use cleanup::{Env, Group};
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 fn show(g: &Group) {
     println!("{} | {} items | {:.2} GB", g.name, g.items.len(), g.size as f64 / 1e9);
     for i in g.items.iter().take(8) {
-        println!("  {:>9.1} MB  on={} {}  {}", i.size as f64 / 1e6, i.on, i.path, i.note.as_deref().unwrap_or(""));
+        println!("  {:>9.1} MB  on={} {}  {}", i.size as f64 / 1e6, i.on, i.path, i.blocked.as_ref().or(i.note.as_ref()).map_or("", |s| s));
     }
 }
 
@@ -39,6 +39,7 @@ fn main() {
                 Some([cleanup::leftovers(&env), cleanup::startup_items(&env)].into_iter().flatten().collect())
             }
             "temp" => Some(cleanup::temporary(&env).into_iter().collect()),
+            "shared" => Some(cleanup::shared_temporary(&env).into_iter().collect()),
             "duplicates" => cleanup::duplicates(&env, &p).map(|g| vec![g]),
             "photos" => cleanup::photos(&env, &p),
             _ => panic!("apps, temp, duplicates or photos"),

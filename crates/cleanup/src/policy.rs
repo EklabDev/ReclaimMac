@@ -16,6 +16,13 @@ pub enum Kind {
     Log,
     TrashItem,
     Temp,
+    /// The user's own entries in the temporary folder shared by all programs.
+    SharedTemp,
+}
+
+/// "claude-501", where the number is the user's.
+pub fn is_claude(name: &str) -> bool {
+    name.strip_prefix("claude-").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 impl Kind {
@@ -45,15 +52,25 @@ impl Kind {
             Kind::Cache => parent == Path::new("Library/Caches") && !name.starts_with("com.apple.") && name != "CloudKit",
             Kind::Log => parent == Path::new("Library/Logs"),
             Kind::Temp => parent == Path::new("") && !name.starts_with("com.apple."),
+            Kind::SharedTemp => !hidden_above && !name.starts_with('.') && !name.starts_with("com.apple.") && match parent.components().count() {
+                // Claude Code's folder holds many sessions, so it is only ever taken apart.
+                0 => !is_claude(name),
+                1 => is_claude(&parent.to_string_lossy()) && name != "s",
+                2 => parent.parent().is_some_and(|p| is_claude(&p.to_string_lossy())) && parent.ends_with("s"),
+                _ => false,
+            },
             Kind::TrashItem => parent == Path::new(".Trash"),
         }
     }
 
-    /// `base` is the home folder, or the temporary folder for `Temp`.
+    /// `base` is the home folder, or the matching temporary folder for `Temp` and `SharedTemp`.
     pub fn allow(self, path: &Path, base: &Path) -> Result<Metadata, String> {
         let md = real(path, base)?;
         if !self.place(path.strip_prefix(base).map_err(|_| "Outside your home folder")?) {
             return Err("This location is protected".into());
+        }
+        if self == Kind::SharedTemp && (md.uid() != unsafe { libc::getuid() } || !(md.is_dir() || md.is_file())) {
+            return Err("Belongs to macOS or another user".into());
         }
         self.evidence(path)?;
         Ok(md)

@@ -13,7 +13,7 @@ export type Group = {
   key: string; area: Area; name: string; detail: string; method: string; risk: Risk; projects: boolean; size: number; items: Item[];
 };
 export type Summary = { size: number; files: number; denied: number; finishedAt: number; groups: Group[]; systemData: Part[] };
-export type Part = { name: string; detail: string; size: number; screen: string | null };
+export type Part = { name: string; detail: string; size: number; screen: string | null; id: number[] | null };
 export type AppInfo = { path: string; name: string; id: string; version: string; from: string; size: number };
 export type View = {
   id: number[]; name: string; path: string; kind: "folder" | "file" | "rest";

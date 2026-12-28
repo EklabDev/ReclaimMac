@@ -83,6 +83,7 @@ pub fn prepare(groups: &[Group], keys: &[String], share: bool, env: &Env) -> Res
         let path = PathBuf::from(&i.path);
         let identity = match i.act {
             Act::Remove(Kind::Temp) => real(&path, &env.temp).ok().map(|m| identity(&m)),
+            Act::Remove(Kind::SharedTemp) => real(&path, &env.shared_temp).ok().map(|m| identity(&m)),
             Act::App { .. } | Act::Startup { .. } => fs::symlink_metadata(&path).ok().map(|m| identity(&m)),
             Act::Remove(_) | Act::Trash(_) | Act::Copy(_) => real(&path, &env.home).ok().map(|m| identity(&m)),
             _ => None,
@@ -226,11 +227,18 @@ impl Run<'_> {
     }
 
     fn remove(&mut self, s: &Step, kind: Kind) -> Outcome {
-        let base = if kind == Kind::Temp { &self.env.temp } else { &self.env.home };
+        let base = match kind {
+            Kind::Temp => &self.env.temp,
+            Kind::SharedTemp => &self.env.shared_temp,
+            _ => &self.env.home,
+        };
         let md = skip(kind.allow(&s.path, base))?;
         same(s, &md)?;
         if kind == Kind::Temp && !crate::system::is_old_temp(&s.path, self.env.strict_temp) {
             return Err(Stop::Skip("Used in the last 3 days".into()));
+        }
+        if kind == Kind::SharedTemp && !crate::system::is_idle(&s.path, self.env.strict_temp) {
+            return Err(Stop::Skip("Changed in the last day".into()));
         }
         let project = matches!(kind, Kind::NodeModules | Kind::Next | Kind::Venv).then(|| s.path.parent()).flatten();
         if kind == Kind::Log {

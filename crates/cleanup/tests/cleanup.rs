@@ -1,6 +1,6 @@
 //! Destructive tests. Everything happens inside a temporary folder that stands in for home.
 
-use cleanup::{duplicates, execute, findings, history, inspect, leftovers, list_apps, photos, prepare, probe, startup_items, temporary, Area, Env, Group, Report, Status};
+use cleanup::{duplicates, execute, findings, history, inspect, leftovers, list_apps, photos, prepare, probe, shared_temporary, startup_items, temporary, Area, Env, Group, Report, Status};
 use scanner::Progress;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -37,7 +37,7 @@ impl Home {
         fs::read_to_string(self.0.join("calls")).unwrap_or_default()
     }
     fn env(&self) -> Env {
-        Env { home: self.0.clone(), bins: vec![self.0.join("fakebin"), "/bin".into()], temp: self.0.join("tmp"), strict_temp: false, apps: vec![self.0.join("Applications")], launch: vec![(self.0.join("Library/LaunchAgents"), false)] }
+        Env { home: self.0.clone(), bins: vec![self.0.join("fakebin"), "/bin".into()], temp: self.0.join("tmp"), shared_temp: self.0.join("shared"), strict_temp: false, apps: vec![self.0.join("Applications")], launch: vec![(self.0.join("Library/LaunchAgents"), false)] }
     }
     fn find(&self) -> Vec<Group> {
         let s = scanner::scan(&self.0, &Progress::default()).unwrap();
@@ -318,6 +318,29 @@ fn only_stale_temporary_files_go() {
     h.age("tmp/old/deep/fresh", 9);
     assert_eq!(run(prepare(&g, &keys, false, &h.env()).unwrap()), Status::Done);
     assert!(!h.0.join("tmp/old").exists() && h.0.join("tmp/mixed/old").exists());
+}
+
+#[test]
+fn shared_temporary_files_go_one_session_at_a_time() {
+    let h = Home::new("shared");
+    for f in ["claude-501/s/111/scratchpad/x", "claude-501/s/222/old", "claude-501/-Users-me/x", "tool/x", "com.apple.thing/x", ".hidden/x"] {
+        h.file(&format!("shared/{f}"), BIG);
+        h.age(&format!("shared/{f}"), 2);
+    }
+    h.file("shared/claude-501/s/222/new", 1);
+    symlink(h.0.join("shared/tool"), h.0.join("shared/link")).unwrap();
+    let g = vec![shared_temporary(&h.env()).unwrap()];
+    let mut keys: Vec<_> = g[0].items.iter().map(|i| (i.key.as_str(), i.blocked.is_some())).collect();
+    keys.sort();
+    assert_eq!(keys, [("sharedtemp:claude-501/-Users-me", false), ("sharedtemp:claude-501/s/111", false), ("sharedtemp:claude-501/s/222", true), ("sharedtemp:tool", false)]);
+    assert!(g[0].items.iter().all(|i| !i.on), "nothing is ticked for the user");
+
+    let picked = ["sharedtemp:claude-501/s/111", "sharedtemp:tool"].map(String::from);
+    let plan = prepare(&g, &picked, false, &h.env()).unwrap();
+    h.file("shared/tool/fresh", 1);
+    let r = execute(plan, &h.env(), &AtomicBool::new(false), |_, _| {});
+    assert_eq!(r.results.iter().map(|r| r.status).collect::<Vec<_>>(), [Status::Done, Status::Skipped]);
+    assert!(!h.0.join("shared/claude-501/s/111").exists() && h.0.join("shared/claude-501/s/222/old").exists() && h.0.join("shared/tool/x").exists());
 }
 
 fn copies(h: &Home) -> Vec<Group> {

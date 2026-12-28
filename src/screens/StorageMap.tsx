@@ -5,7 +5,7 @@ import { Treemap } from "../components/Treemap";
 import { Button, Card, Page, Segmented } from "../components/ui";
 import { age, AGES, ageStep, bytes, homePath, plural } from "../format";
 
-export function StorageMap({ stale }: { stale: boolean }) {
+export function StorageMap({ stale, start }: { stale: boolean; start: number[] }) {
   const [trail, setTrail] = useState<View[]>([]);
   const [focus, setFocus] = useState<View | null>(null);
   const [mode, setMode] = useState<"map" | "list">("map");
@@ -16,7 +16,10 @@ export function StorageMap({ stale }: { stale: boolean }) {
     try { const v = await getView(id); setTrail([...keep, v]); setFocus(null); setError(""); }
     catch (e) { setError(String(e)); }
   };
-  useEffect(() => { void open([], []); }, []);
+  useEffect(() => {
+    // Every folder on the way down joins the trail.
+    Promise.all([...start.keys(), start.length].map((n) => getView(start.slice(0, n)))).then(setTrail, (e) => setError(String(e)));
+  }, []);
 
   // A block two levels down opens directly; its parent joins the trail so Back works.
   const zoom = async (v: View) => {

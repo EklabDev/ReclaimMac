@@ -3,7 +3,7 @@ import type { Screen } from "../App";
 import { Card } from "../components/ui";
 import { bytes } from "../format";
 
-export function SystemData({ parts, go }: { parts: Part[]; go: (s: Screen) => void }) {
+export function SystemData({ parts, go }: { parts: Part[]; go: (s: Screen, at?: number[]) => void }) {
   if (!parts.length) return null;
   const max = parts[0].size;
   return (
@@ -16,7 +16,7 @@ export function SystemData({ parts, go }: { parts: Part[]; go: (s: Screen) => vo
             <span className="min-w-0 flex-1"><span className="block">{p.name}</span><span className="block truncate text-[12px] text-muted">{p.detail}</span></span>
             <span className="h-1.5 w-32 shrink-0"><i className="block h-full min-w-px rounded-full bg-accent" style={{ width: `${(p.size / max) * 100}%` }} /></span>
             <span className="num w-16 shrink-0 text-right">{bytes(p.size)}</span>
-            <span className="w-12 shrink-0 text-right">{p.screen && <button type="button" onClick={() => go(p.screen as Screen)} className="text-accent hover:underline" aria-label={`Open ${p.name}`}>Open</button>}</span>
+            <span className="w-12 shrink-0 text-right">{p.screen && <button type="button" onClick={() => go(p.screen as Screen, p.id ?? [])} className="text-accent hover:underline" aria-label={`Open ${p.name}`}>Open</button>}</span>
           </div>
         ))}
       </Card>
