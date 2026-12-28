@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use cleanup::{Env, Group, Plan, Report};
+use cleanup::library::Access;
+use cleanup::{Act, App, Env, Group, Part, Plan, Report};
 use scanner::{Progress, Scan, View, Volume};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -44,6 +45,7 @@ struct Summary {
     denied: u64,
     finished_at: i64,
     groups: Vec<Group>,
+    system_data: Vec<Part>,
 }
 
 fn home(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -91,18 +93,24 @@ async fn start_scan(app: tauri::AppHandle, state: State<'_, AppState>, scope: Sc
             let scan = scanner::scan(&root, &worker);
             drop(done);
             scan.map(|scan| {
+                let env = Env::new(&home);
                 let mut groups = cleanup::findings(&scan, &home_in_scan, &home);
-                cleanup::probe(&mut groups, &Env::new(&home));
-                (scan, groups)
+                let temp = cleanup::temporary(&env);
+                let parts = scanner::volume(Path::new(DATA)).map(|v| {
+                    cleanup::system_data(&scan, &groups, temp.as_ref().map_or(0, |t| t.size), &home_in_scan, &home, v)
+                });
+                groups.extend(temp);
+                cleanup::probe(&mut groups, &env);
+                (scan, groups, parts.unwrap_or_default())
             })
         })
     })
     .await;
     *state.running.lock().unwrap() = None;
 
-    let (scan, groups) = result.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-    let summary = Summary { size: scan.tree.size, files: scan.tree.files, denied: scan.denied, finished_at: scan.finished_at, groups: groups.clone() };
-    *state.groups.lock().unwrap() = groups;
+    let (scan, groups, system_data) = result.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    let summary = Summary { size: scan.tree.size, files: scan.tree.files, denied: scan.denied, finished_at: scan.finished_at, groups: groups.clone(), system_data };
+    put(&state, groups, |g| SCANNED.contains(&g.area));
     *state.plan.lock().unwrap() = None;
     *state.scan.lock().unwrap() = Some(Arc::new(scan));
     Ok(summary)
@@ -129,8 +137,8 @@ fn reveal(state: State<AppState>, id: Vec<usize>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn prepare_clean(app: tauri::AppHandle, state: State<AppState>, keys: Vec<String>) -> Result<tauri::ipc::Response, String> {
-    let plan = cleanup::prepare(&state.groups.lock().unwrap(), &keys, &Env::new(&home(&app)?))?;
+fn prepare_clean(app: tauri::AppHandle, state: State<AppState>, keys: Vec<String>, share: bool) -> Result<tauri::ipc::Response, String> {
+    let plan = cleanup::prepare(&state.groups.lock().unwrap(), &keys, share, &Env::new(&home(&app)?))?;
     let json = serde_json::to_string(&plan).map_err(|e| e.to_string())?;
     *state.plan.lock().unwrap() = Some(plan);
     Ok(tauri::ipc::Response::new(json))
@@ -183,6 +191,143 @@ fn stop_clean(state: State<AppState>) {
     }
 }
 
+/// Areas filled in by a scan. The others are looked up on their own screens.
+const SCANNED: [cleanup::Area; 3] = [cleanup::Area::Developer, cleanup::Area::System, cleanup::Area::Files];
+
+/// Replaces the groups that `old` matches. Anything under review is no longer valid.
+fn put(state: &State<AppState>, new: Vec<Group>, old: impl Fn(&Group) -> bool) {
+    let mut groups = state.groups.lock().unwrap();
+    groups.retain(|g| !old(g));
+    groups.extend(new);
+    *state.plan.lock().unwrap() = None;
+}
+
+/// Runs a long search on another thread, with progress and cancelling, one at a time.
+async fn search<T: Send + 'static>(state: &State<'_, AppState>, on_tick: Channel<Tick>, work: impl FnOnce(&Progress) -> T + Send + 'static) -> Result<T, String> {
+    let progress = Arc::new(Progress::default());
+    {
+        let mut running = state.running.lock().unwrap();
+        if running.is_some() || state.cleaning.lock().unwrap().is_some() {
+            return Err("Something else is still running".into());
+        }
+        *running = Some(progress.clone());
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        std::thread::scope(|s| {
+            let (done, wait) = std::sync::mpsc::channel::<()>();
+            let p = &progress;
+            s.spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(Duration::from_millis(150)) {
+                    let _ = on_tick.send(Tick { files: p.files.load(Relaxed), bytes: p.bytes.load(Relaxed) });
+                }
+            });
+            let r = work(p);
+            drop(done);
+            r
+        })
+    })
+    .await;
+    *state.running.lock().unwrap() = None;
+    result.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn find_duplicates(app: tauri::AppHandle, state: State<'_, AppState>, on_tick: Channel<Tick>) -> Result<Vec<Group>, String> {
+    let env = Env::new(&home(&app)?);
+    let g = search(&state, on_tick, move |p| cleanup::duplicates(&env, p)).await?.ok_or("cancelled")?;
+    put(&state, vec![g.clone()], |g| g.key == "duplicates");
+    Ok(vec![g])
+}
+
+/// Photo groups from the library have keys starting with "lib".
+#[tauri::command]
+async fn find_photos(app: tauri::AppHandle, state: State<'_, AppState>, library: bool, on_tick: Channel<Tick>) -> Result<Vec<Group>, String> {
+    let env = Env::new(&home(&app)?);
+    let found = search(&state, on_tick, move |p| {
+        if !library {
+            return Ok(cleanup::photos(&env, p));
+        }
+        match if cleanup::library::access() == Access::Ask { cleanup::library::ask() } else { cleanup::library::access() } {
+            Access::Granted => Ok(cleanup::library::library(p)),
+            _ => Err("Allow ReclaimMac under Photos in System Settings, then try again".to_string()),
+        }
+    })
+    .await??;
+    let groups = found.ok_or("cancelled")?;
+    put(&state, groups.clone(), |g| g.area == cleanup::Area::Photos && g.key.starts_with("lib") == library);
+    Ok(groups)
+}
+
+/// A small JPEG of an item already found, chosen by key.
+#[tauri::command]
+async fn thumbnail(state: State<'_, AppState>, key: String) -> Result<tauri::ipc::Response, String> {
+    let (act, path) = state.groups.lock().unwrap().iter().filter(|g| g.area == cleanup::Area::Photos).flat_map(|g| &g.items)
+        .find(|i| i.key == key).map(|i| (i.act.clone(), i.path.clone())).ok_or("Not found")?;
+    tauri::async_runtime::spawn_blocking(move || match act {
+        Act::Photo(id) => cleanup::library::thumbnail(&id, 480),
+        _ => cleanup::thumbnail(Path::new(&path), 480),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map(tauri::ipc::Response::new)
+    .ok_or_else(|| "No preview".into())
+}
+
+#[derive(Serialize)]
+struct Installed {
+    apps: Vec<App>,
+    groups: Vec<Group>,
+}
+
+#[tauri::command]
+async fn list_apps(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Installed, String> {
+    let env = Env::new(&home(&app)?);
+    let (apps, groups) = tauri::async_runtime::spawn_blocking(move || {
+        let groups: Vec<Group> = [cleanup::leftovers(&env), cleanup::startup_items(&env)].into_iter().flatten().collect();
+        (cleanup::list_apps(&env), groups)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    put(&state, groups.clone(), |g| matches!(g.key, "leftovers" | "startup"));
+    Ok(Installed { apps, groups })
+}
+
+/// The engine only accepts apps inside an Applications folder.
+#[tauri::command]
+async fn inspect_app(app: tauri::AppHandle, state: State<'_, AppState>, path: String) -> Result<Group, String> {
+    let env = Env::new(&home(&app)?);
+    let g = tauri::async_runtime::spawn_blocking(move || cleanup::inspect(&env, Path::new(&path))).await.map_err(|e| e.to_string())??;
+    put(&state, vec![g.clone()], |g| g.key == "app");
+    Ok(g)
+}
+
+/// Shows an item in Finder, chosen by key.
+#[tauri::command]
+fn reveal_item(state: State<AppState>, key: String) -> Result<(), String> {
+    let path = state.groups.lock().unwrap().iter().flat_map(|g| &g.items).find(|i| i.key == key).map(|i| i.path.clone()).filter(|p| p.starts_with('/')).ok_or("Not found")?;
+    std::process::Command::new("/usr/bin/open").arg("-R").arg(path).status().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn full_disk_access(app: tauri::AppHandle) -> Result<bool, String> {
+    Ok(cleanup::full_disk_access(&home(&app)?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Pane {
+    Disk,
+    Photos,
+}
+
+#[tauri::command]
+fn open_settings(pane: Pane) -> Result<(), String> {
+    let name = match pane { Pane::Disk => "Privacy_AllFiles", Pane::Photos => "Privacy_Photos" };
+    std::process::Command::new("/usr/bin/open").arg(format!("x-apple.systempreferences:com.apple.preference.security?{name}")).status().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn history_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("history.jsonl"))
 }
@@ -195,7 +340,10 @@ fn history(app: tauri::AppHandle) -> Result<Vec<Report>, String> {
 fn main() {
     tauri::Builder::default()
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![volume, start_scan, cancel_scan, storage_view, reveal, prepare_clean, run_clean, stop_clean, history])
+        .invoke_handler(tauri::generate_handler![
+            volume, start_scan, cancel_scan, storage_view, reveal, prepare_clean, run_clean, stop_clean, history, find_duplicates, find_photos, thumbnail,
+            list_apps, inspect_app, reveal_item, full_disk_access, open_settings
+        ])
         .run(tauri::generate_context!())
         .expect("could not start ReclaimMac");
 }

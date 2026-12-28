@@ -11,6 +11,8 @@ use std::sync::atomic::Ordering::Relaxed;
 const SF_DATALESS: u32 = 0x4000_0000;
 const PROJECT: &[&str] = &[".git", "package.json", "Cargo.toml", "go.mod", "pyproject.toml", "Package.swift"];
 
+const PERSONAL: &[&str] = &["Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music"];
+
 pub struct Found {
     pub path: PathBuf,
     pub md: Metadata,
@@ -29,7 +31,9 @@ pub fn files(home: &Path, progress: &Progress, keep: &dyn Fn(&str, &Metadata) ->
         }
         let Ok(entries) = fs::read_dir(&dir) else { continue };
         let entries: Vec<_> = entries.flatten().collect();
-        if dir != home && entries.iter().any(|e| PROJECT.iter().any(|p| e.file_name() == *p)) {
+        // A stray package.json in Downloads or Documents doesn't make the whole folder a project.
+        let top = dir == home || dir.parent() == Some(home) && PERSONAL.iter().any(|p| dir.ends_with(p));
+        if !top && entries.iter().any(|e| PROJECT.iter().any(|p| e.file_name() == *p)) {
             continue;
         }
         for e in entries {
@@ -38,7 +42,7 @@ pub fn files(home: &Path, progress: &Progress, keep: &dyn Fn(&str, &Metadata) ->
                 continue;
             }
             if md.is_dir() {
-                let top = dir == home && matches!(name.as_str(), "Library" | "Applications");
+                let top = dir == home && matches!(name.as_str(), "Library" | "Applications" | "go");
                 if !top && !is_package(&name) && !matches!(name.as_str(), "node_modules" | "target") {
                     todo.push(e.path());
                 }

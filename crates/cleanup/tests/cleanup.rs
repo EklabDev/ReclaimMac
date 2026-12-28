@@ -308,6 +308,7 @@ fn only_stale_temporary_files_go() {
     }
     let g = vec![temporary(&h.env()).unwrap()];
     assert_eq!(g[0].items.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), ["temp:old"]);
+    assert!(g[0].items[0].on, "safe items start ticked");
     let keys = ["temp:old".to_string()];
     // Something starts using it between review and clean.
     let plan = prepare(&g, &keys, false, &h.env()).unwrap();
@@ -331,6 +332,7 @@ fn duplicates_compare_content_and_skip_projects() {
     let mut near = vec![7u8; BIG];
     near[BIG / 2] = 8; // same size, same start and end
     fs::write(h.file("Documents/near.bin", 1), near).unwrap();
+    h.file("Documents/package.json", 1); // stray, so Documents still counts
     h.file("code/app/.git/HEAD", 1);
     h.file("code/app/asset.bin", BIG);
     h.file("Library/x.bin", BIG);

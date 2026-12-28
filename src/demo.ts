@@ -1,4 +1,4 @@
-import type { Area, Group, Report, Risk, Step, Summary, Tick, View, Volume } from "./api";
+import type { Installed, Part, Area, Group, Report, Risk, Step, Summary, Tick, View, Volume } from "./api";
 
 const GB = 1e9;
 export const volume: Volume = { total: 994 * GB, free: 40 * GB };
@@ -48,7 +48,7 @@ const g = (key: string, area: Area, name: string, detail: string, method: string
   key, area, name, detail, method, risk, projects: ["rust", "node"].includes(key), size: items.reduce((s, i) => s + i[1] * GB, 0),
   items: items.map(([p, gb, ageDays]) => ({
     key: `${key}:${p}`, id: [], path: `/Users/demo/${p}`, label: null, size: gb * GB, ageDays,
-    note: p.includes("harbor/target") ? "Installers are kept" : null, blocked: p.includes("Browser") ? "Managed by macOS" : null,
+    note: p.includes("harbor/target") ? "Installers are kept" : null, blocked: p.includes("Browser") ? "Managed by macOS" : null, set: null, on: risk === "safe" && !p.includes("Browser"),
   })),
 });
 const groups: Group[] = [
@@ -70,13 +70,59 @@ export async function scan(onTick: (t: Tick) => void): Promise<Summary> {
     await new Promise((r) => setTimeout(r, 100));
     onTick({ files: i * 41_000, bytes: (root.size * i) / 12 });
   }
-  return { size: root.size, files: root.files, denied: 3, finishedAt: Date.now() / 1000, groups };
+  return { size: root.size, files: root.files, denied: 3, finishedAt: Date.now() / 1000, groups, systemData };
+}
+
+const systemData: Part[] = [
+  { name: "Developer tools", detail: "Package caches, simulators and containers", size: 121 * GB, screen: "developer" },
+  { name: "Data stored by apps", detail: "Settings, documents and databases kept in Library", size: 74 * GB, screen: "apps" },
+  { name: "Caches, logs and temporary files", detail: "Listed above", size: 11 * GB, screen: null },
+  { name: "Sleep image and virtual memory", detail: "Managed by macOS. A restart may shrink it", size: 2.1 * GB, screen: null },
+];
+const extra: Group[] = [];
+const keep = (list: Group[]) => { extra.push(...list); return list; };
+const sets = (group: Group, make: (i: number) => { set: string; note: string | null }) => ({ ...group, items: group.items.map((i, n) => ({ ...i, label: group.area === "photos" ? i.path.split("/").pop()! : null, ...make(n) })) });
+const pause = () => new Promise((r) => setTimeout(r, 400));
+export async function duplicates() {
+  await pause();
+  return keep([sets(g("duplicates", "files", "Duplicates", "Files with exactly the same content", "Move to Trash", "personal", [["Documents/talk.key", 1.2, 400], ["Desktop/talk copy.key", 1.2, 390], ["Movies/export.mov", 0.8, 90], ["Downloads/export.mov", 0.8, 80], ["Desktop/export (1).mov", 0.8, 80]]), (n) => ({ set: n < 2 ? "a" : "b", note: n === 0 || n === 2 ? "Oldest copy" : null }))]);
+}
+export async function photos(library: boolean) {
+  await pause();
+  const p = library ? "lib" : "", m = library ? "Move to Recently Deleted" : "Move to Trash";
+  return keep([
+    sets(g(p + "similar", "photos", "Similar photos", "Close matches, side by side", m, "personal", [["Pictures/IMG_2041.HEIC", 0.0034, 50], ["Pictures/IMG_2042.HEIC", 0.0031, 50], ["Pictures/IMG_2043.HEIC", 0.0028, 50], ["Pictures/IMG_3107.HEIC", 0.004, 90], ["Pictures/IMG_3108.HEIC", 0.0037, 90]]), (n) => ({ set: n < 3 ? "a" : "b", note: n === 0 || n === 3 ? "Best to keep" : "4032 × 3024" })),
+    g(p + "screenshots", "photos", "Screenshots", "Pictures of your screen", m, "personal", [["Desktop/Screenshot 1.png", 0.002, 20], ["Desktop/Screenshot 2.png", 0.0016, 200]]),
+  ]);
+}
+export function thumbnail(key: string) {
+  const b = /3107|3108/.test(key), shot = key.includes("Screenshot"), x = Number(key.match(/(\d)\./)?.[1] ?? 0) * 3;
+  const art = shot ? `<rect width="120" height="80" fill="#dfe5ea"/><rect x="14" y="12" width="92" height="56" rx="4" fill="#fff"/><rect x="22" y="22" width="${40 + x}" height="5" fill="#8a97a3"/>`
+    : `<rect width="120" height="80" fill="${b ? "#a9c9dc" : "#f0c9a0"}"/><circle cx="${74 + x}" cy="26" r="9" fill="#fff6e0"/><path d="M0 62 L${28 + x} 34 L${56 + x} 58 L${80 + x} 42 L120 64 V80 H0Z" fill="${b ? "#3f5f78" : "#5c7a6a"}"/>`;
+  return new Blob([`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80" width="480" height="320">${art}</svg>`], { type: "image/svg+xml" });
+}
+export async function installed(): Promise<Installed> {
+  await pause();
+  return {
+    apps: [["Studio", "Homebrew", 1.8], ["Notes", "App Store", 0.4], ["Chat", "Downloaded", 0.3]].map(([n, from, gb]) => ({ path: `/Applications/Sample ${n}.app`, name: `Sample ${n}`, id: `com.sample.${n}`, version: "3.2", from: String(from), size: Number(gb) * GB })),
+    groups: keep([
+      { ...g("leftovers", "apps", "Leftovers", "Data from apps that are no longer installed", "Move to Trash", "personal", [["Library/Application Support/org.gone.tool", 1.4, 700]]) },
+      { ...g("startup", "apps", "Broken startup items", "They try to start apps that were removed", "Move to Trash", "review", [["Library/LaunchAgents/com.gone.helper.plist", 0.000001, 700]]) },
+    ]),
+  };
+}
+export async function inspect(path: string): Promise<Group> {
+  await pause();
+  const name = path.split("/").pop()!.replace(".app", "");
+  const group = g("app", "apps", "Uninstall", "The app and what it stored", "Move to Trash", "personal", [[`../../Applications/${name}.app`, 1.8, 0], [`Library/Application Support/com.sample`, 2.3, 0], ["Library/Caches/com.sample", 0.9, 0], ["Library/Group Containers/TEAM.sample", 0.3, 0]]);
+  group.items.forEach((i, n) => { i.on = n < 3; i.ageDays = null; if (n === 0) i.path = path; if (n === 3) i.note = "May be shared with other apps from the same developer"; });
+  return keep([group])[0];
 }
 
 let steps: (Step & { key: string })[] = [];
 const past: Report[] = [];
 export function prepare(keys: string[]) {
-  steps = groups.flatMap((g) => g.items.filter((i) => keys.includes(i.key)).map((i) => ({ key: i.key, group: g.name, label: i.path, method: g.method, size: i.size, permanent: g.method !== "Move to Trash" })));
+  steps = [...groups, ...extra].flatMap((g) => g.items.filter((i) => keys.includes(i.key)).map((i) => ({ key: i.key, group: g.name, label: i.label ?? i.path, method: g.method, size: i.size, permanent: g.method !== "Move to Trash" })));
   return { steps };
 }
 export async function clean(onStep: (n: number) => void): Promise<Report> {

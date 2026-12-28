@@ -49,7 +49,7 @@ pub fn temporary(env: &Env) -> Option<Group> {
         let (size, newest) = measure(&e.path(), env.strict_temp)?;
         (newest < now - TEMP_DAYS * 86_400 && size > 0).then(|| Item {
             key: format!("temp:{name}"), id: None, path: e.path().to_string_lossy().into_owned(), label: Some(name), size,
-            age_days: Some(((now - newest) / 86_400) as u32), note: None, blocked: None, set: None, on: false, act: Act::Remove(Kind::Temp),
+            age_days: Some(((now - newest) / 86_400) as u32), note: None, blocked: None, set: None, on: true, act: Act::Remove(Kind::Temp),
         })
     }).collect();
     items.sort_by_key(|i| std::cmp::Reverse(i.size));

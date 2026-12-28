@@ -1,42 +1,37 @@
 import { ChevronDown } from "lucide-react";
-import { useState } from "react";
-import { reveal, type Area, type Group, type Item, type Report } from "../api";
+import { useState, type ReactNode } from "react";
+import { revealItem, type Area, type Group, type Item, type Report } from "../api";
 import { Review } from "../components/Review";
-import { Button, Card, Empty, Notice, Page, RiskTag } from "../components/ui";
+import { Button, Card, Empty, Page, RiskTag } from "../components/ui";
 import { age, bytes, homePath, plural } from "../format";
 
-const TEXT: Record<Area, { title: string; sub: string; later?: string }> = {
+const TEXT: Record<"developer" | "system" | "files", { title: string; sub: string }> = {
   developer: { title: "Developer", sub: "Cleaned with each tool's own command where it has one." },
-  system: { title: "System", sub: "Caches and logs, grouped by app.", later: "The System Data breakdown and Email will join this screen in phase 4." },
-  files: { title: "Files", sub: "Large files you may have forgotten.", later: "Duplicates, old downloads and installers will join this screen in phase 5." },
+  system: { title: "System", sub: "Caches, logs, mail and backups." },
+  files: { title: "Files", sub: "Large files you may have forgotten." },
 };
 
 const UNUSED_DAYS = 60;
 const usable = (g: Group) => (g.method ? g.items.filter((i) => !i.blocked) : []);
-const defaults = (groups: Group[]) => new Set(groups.filter((g) => g.risk === "safe").flatMap(usable).map((i) => i.key));
+const defaults = (groups: Group[]) => new Set(groups.flatMap(usable).filter((i) => i.on).map((i) => i.key));
 
-export function Cleanup({ area, groups, onCleaned }: { area: Area; groups: Group[]; onCleaned: (r: Report) => void }) {
-  const [picked, setPicked] = useState(() => defaults(groups));
+/** The ticked items of each group, as the review sheet wants them. */
+export const choose = (groups: Group[], picked: Set<string>) => groups.map((group) => {
+  const items = group.items.filter((i) => picked.has(i.key));
+  return { group, keys: items.map((i) => i.key), count: items.length, size: items.reduce((s, i) => s + i.size, 0) };
+}).filter((p) => p.count);
+
+export type Pick = { picked: Set<string>; setPicked: (f: (old: Set<string>) => Set<string>) => void };
+export const toggler = (setPicked: Pick["setPicked"]) => (items: Item[], on: boolean) => setPicked((old) => {
+  const next = new Set(old);
+  for (const i of items) if (on) next.add(i.key); else next.delete(i.key);
+  return next;
+});
+
+export function GroupList({ groups, picked, setPicked }: { groups: Group[] } & Pick) {
   const [open, setOpen] = useState<string | null>(groups.length === 1 ? groups[0].key : null);
-  const [review, setReview] = useState(false);
-  const t = TEXT[area];
-  const toggle = (items: Item[], on: boolean) => setPicked((old) => {
-    const next = new Set(old);
-    for (const i of items) if (on) next.add(i.key); else next.delete(i.key);
-    return next;
-  });
-  const chosen = groups.map((group) => {
-    const items = group.items.filter((i) => picked.has(i.key));
-    return { group, keys: items.map((i) => i.key), count: items.length, size: items.reduce((s, i) => s + i.size, 0) };
-  }).filter((p) => p.count);
-  const total = chosen.reduce((s, p) => s + p.size, 0);
-
+  const toggle = toggler(setPicked);
   return (
-    <Page title={t.title} sub={t.sub} footer={<>
-      <span className="num text-muted">{total ? <><b className="text-[15px] font-semibold text-ink">{bytes(total)}</b> selected</> : "Nothing selected"}</span>
-      <Button primary disabled={!total} onClick={() => setReview(true)}>Review</Button>
-    </>}>
-      {groups.length === 0 ? <Empty title="Nothing found here">The scan didn't find anything worth reviewing.</Empty> : (
         <Card className="divide-y divide-line">
           {groups.map((g) => {
             const n = g.items.filter((i) => picked.has(i.key)).length;
@@ -60,7 +55,7 @@ export function Cleanup({ area, groups, onCleaned }: { area: Area; groups: Group
                 {expanded && (
                   <div className="border-t border-line bg-bg px-5 py-2.5">
                     <p className="flex items-baseline justify-between gap-4 pb-1.5 text-[12px] text-muted"><span>
-                      {plural(g.items.length, "item")}. {!g.method ? "Shown only, can't be selected." : /^(Direct|Move|Empty)/.test(g.method) ? `${g.method}.` : <>Uses <code className="text-ink">{g.method}</code>.</>}
+                      {plural(g.items.length, "item")}. {!g.method ? "Shown only, can't be selected." : /^(Direct|Move|Empty|Share)/.test(g.method) ? `${g.method}.` : <>Uses <code className="text-ink">{g.method}</code>.</>}
                       {g.projects && " Age is time since the project was last edited."}</span>
                       {unused.length > 0 && <button type="button" onClick={() => toggle(unused, true)} className="shrink-0 text-accent hover:underline">Select {unused.length} unused for {UNUSED_DAYS}+ days</button>}
                     </p>
@@ -73,7 +68,7 @@ export function Cleanup({ area, groups, onCleaned }: { area: Area; groups: Group
                         </span>
                         <span className="num w-20 shrink-0 text-right text-muted">{i.ageDays !== null && age(i.ageDays)}</span>
                         <span className="num w-16 shrink-0 text-right">{bytes(i.size)}</span>
-                        <span className="w-9 shrink-0 text-right">{i.id && <button type="button" aria-label={`Show ${i.path} in Finder`} onClick={() => void reveal(i.id!).catch(() => {})} className="text-muted hover:text-ink">Show</button>}</span>
+                        <span className="w-9 shrink-0 text-right">{i.path && <button type="button" aria-label={`Show ${i.path} in Finder`} onClick={() => void revealItem(i.key).catch(() => {})} className="text-muted hover:text-ink">Show</button>}</span>
                       </div>
                     ))}
                     {g.items.length > 500 && <p className="py-1 text-muted">and {plural(g.items.length - 500, "smaller item")}</p>}
@@ -83,8 +78,27 @@ export function Cleanup({ area, groups, onCleaned }: { area: Area; groups: Group
             );
           })}
         </Card>
+  );
+}
+
+export function Cleanup({ area, groups, onCleaned, actions, children }: {
+  area: Exclude<Area, "photos" | "apps">; groups: Group[]; onCleaned: (r: Report) => void; actions?: ReactNode; children?: ReactNode;
+}) {
+  const [picked, setPicked] = useState(() => defaults(groups));
+  const [review, setReview] = useState(false);
+  const t = TEXT[area];
+  const chosen = choose(groups, picked);
+  const total = chosen.reduce((s, p) => s + p.size, 0);
+
+  return (
+    <Page title={t.title} sub={t.sub} actions={actions} footer={<>
+      <span className="num text-muted">{total ? <><b className="text-[15px] font-semibold text-ink">{bytes(total)}</b> selected</> : "Nothing selected"}</span>
+      <Button primary disabled={!total} onClick={() => setReview(true)}>Review</Button>
+    </>}>
+      {groups.length === 0 ? <Empty title="Nothing found here">The scan didn't find anything worth reviewing.</Empty> : (
+        <GroupList groups={groups} picked={picked} setPicked={setPicked} />
       )}
-      {t.later && <div className="mt-4"><Notice>{t.later}</Notice></div>}
+      {children}
       {review && <Review picked={chosen} onClose={() => setReview(false)} onDone={(rep) => { setPicked(new Set()); onCleaned(rep); }} />}
     </Page>
   );

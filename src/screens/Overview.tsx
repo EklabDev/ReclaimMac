@@ -1,6 +1,7 @@
 import { ChevronRight } from "lucide-react";
 import type { Scope, Summary, Tick, Volume } from "../api";
 import type { Screen } from "../App";
+import { AccessNotice } from "../components/Access";
 import { Button, Card, Page, Segmented } from "../components/ui";
 import { bytes, count, plural } from "../format";
 
@@ -11,8 +12,8 @@ export function Overview({ volume, scan, tick, error, scope, setScope, stale, on
   const found = (area: string) => scan?.groups.filter((g) => g.area === area).reduce((s, g) => s + g.size, 0) ?? 0;
   const areas = [
     { screen: "developer", name: "Developer", text: "Build folders, package caches, simulators, containers", size: found("developer") },
-    { screen: "system", name: "System", text: "App caches, logs and Trash", size: found("system") },
-    { screen: "files", name: "Files", text: "Large files you haven't changed in 6 months", size: found("files") },
+    { screen: "system", name: "System", text: "Caches, logs, temporary files, mail and backups", size: found("system") },
+    { screen: "files", name: "Files", text: "Large and old files, downloads, installers, duplicates", size: found("files") },
   ] as const;
   const flagged = areas.reduce((s, a) => s + a.size, 0);
   const pct = (n: number) => `${volume ? (n / volume.total) * 100 : 0}%`;
@@ -48,12 +49,13 @@ export function Overview({ volume, scan, tick, error, scope, setScope, stale, on
           : "Scan to see what's using space. Nothing is removed until you review it."}
       </div>
 
+      <AccessNotice />
       <Card className="divide-y divide-line">
         {areas.map((a) => (
           <Row key={a.screen} {...a} value={!scan ? "" : a.size ? bytes(a.size) : "None"} onClick={() => go(a.screen)} />
         ))}
-        <Row name="Apps" text="Uninstall with stored data, leftovers, startup items" value="Preview" onClick={() => go("apps")} />
-        <Row name="Photos" text="Duplicates, similar shots, screenshots" value="Preview" onClick={() => go("photos")} />
+        <Row name="Apps" text="Uninstall with stored data, leftovers, startup items" value="" onClick={() => go("apps")} />
+        <Row name="Photos" text="Duplicates, similar shots, screenshots" value="" onClick={() => go("photos")} />
       </Card>
     </Page>
   );
@@ -67,7 +69,7 @@ const Row = ({ name, text, value, onClick }: { name: string; text: string; value
   <button type="button" onClick={onClick} className="flex w-full items-center gap-4 px-5 py-3 text-left transition hover:bg-raise focus-visible:-outline-offset-2">
     <span className="w-24 shrink-0 text-[14px] font-medium">{name}</span>
     <span className="min-w-0 flex-1 truncate text-muted">{text}</span>
-    <span className={`num shrink-0 ${value === "Preview" || value === "None" ? "text-muted" : "text-[14px] font-medium"}`}>{value}</span>
+    <span className={`num shrink-0 ${value === "None" ? "text-muted" : "text-[14px] font-medium"}`}>{value}</span>
     <ChevronRight size={15} className="shrink-0 text-muted" aria-hidden />
   </button>
 );

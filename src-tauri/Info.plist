@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSPhotoLibraryUsageDescription</key>
+  <string>ReclaimMac looks for similar photos, screenshots and large videos. Pictures stay on this Mac, and nothing is deleted unless you confirm it.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>ReclaimMac asks Finder to move an app to Trash when macOS requires an administrator.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>ReclaimMac measures what is using space on your Desktop.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>ReclaimMac measures what is using space in Documents.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>ReclaimMac measures what is using space in Downloads.</string>
+</dict>
+</plist>
