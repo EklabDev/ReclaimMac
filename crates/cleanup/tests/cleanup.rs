@@ -1,6 +1,6 @@
 //! Destructive tests. Everything happens inside a temporary folder that stands in for home.
 
-use cleanup::{duplicates, execute, findings, history, prepare, probe, temporary, Area, Env, Group, Report, Status};
+use cleanup::{duplicates, execute, findings, history, inspect, leftovers, list_apps, photos, prepare, probe, startup_items, temporary, Area, Env, Group, Report, Status};
 use scanner::Progress;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -37,7 +37,7 @@ impl Home {
         fs::read_to_string(self.0.join("calls")).unwrap_or_default()
     }
     fn env(&self) -> Env {
-        Env { home: self.0.clone(), bins: vec![self.0.join("fakebin"), "/bin".into()], temp: self.0.join("tmp") }
+        Env { home: self.0.clone(), bins: vec![self.0.join("fakebin"), "/bin".into()], temp: self.0.join("tmp"), strict_temp: false, apps: vec![self.0.join("Applications")], launch: vec![(self.0.join("Library/LaunchAgents"), false)] }
     }
     fn find(&self) -> Vec<Group> {
         let s = scanner::scan(&self.0, &Progress::default()).unwrap();
@@ -245,7 +245,7 @@ fn cargo_clean_keeps_installers_and_everything_else() {
     let shot = h.file("code/demo/target/screens/a.png", 10);
     let g = h.find();
     assert!(group(&g, "rust-release").items.iter().any(|i| i.note.is_some()));
-    let env = Env { home: h.0.clone(), bins: vec![cargo.parent().unwrap().into(), "/usr/bin".into(), "/bin".into()], temp: h.0.join("tmp") };
+    let env = Env { bins: vec![cargo.parent().unwrap().into(), "/usr/bin".into(), "/bin".into()], ..h.env() };
     let keys = ["rust:code/demo/target/debug", "rust-release:code/demo/target/release", "rust-release:code/demo/target/aarch64-apple-darwin/release"].map(String::from);
     let r = execute(prepare(&g, &keys, false, &env).unwrap(), &env, &AtomicBool::new(false), |_, _| {});
     assert!(r.results.iter().all(|r| r.status == Status::Done), "{r:?}");
@@ -376,4 +376,130 @@ fn a_copy_that_changed_is_left_alone() {
     let r = execute(plan, &h.env(), &AtomicBool::new(false), |_, _| {});
     assert_eq!(r.results[0].status, Status::Skipped, "{r:?}");
     assert_eq!(fs::read(&b).unwrap(), vec![7u8; BIG]);
+}
+
+fn app(h: &Home, name: &str, id: &str) -> PathBuf {
+    let p = h.0.join(format!("Applications/{name}.app"));
+    let exec = h.file(&format!("Applications/{name}.app/Contents/MacOS/{name}"), 10);
+    let _ = exec;
+    fs::write(p.join("Contents/Info.plist"), format!(r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{id}</string><key>CFBundleName</key><string>{name}</string><key>CFBundleExecutable</key><string>{name}</string></dict></plist>"#)).unwrap();
+    p
+}
+
+fn agent(h: &Home, file: &str, program: &Path) {
+    let p = h.file(&format!("Library/LaunchAgents/{file}"), 0);
+    fs::write(p, format!(r#"<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>x</string><key>ProgramArguments</key><array><string>{}</string></array></dict></plist>"#, program.display())).unwrap();
+}
+
+#[test]
+fn uninstall_ticks_only_certain_matches() {
+    let h = Home::new("inspect");
+    let a = app(&h, "Studio", "com.sample.studio");
+    app(&h, "Other", "com.sample.studiopro");
+    agent(&h, "com.sample.studio.helper.plist", &a.join("Contents/MacOS/Studio"));
+    agent(&h, "com.unrelated.plist", Path::new("/bin/ls"));
+    for f in ["Application Support/com.sample.studio/x", "Application Support/Studio/x", "Caches/com.sample.studio/x", "Preferences/com.sample.studio.plist",
+        "Caches/com.sample.studiopro/x", "Containers/com.sample.studio.share/x"] {
+        h.file(&format!("Library/{f}"), 5000);
+    }
+    let apps = list_apps(&h.env());
+    assert_eq!(apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["com.sample.studiopro", "com.sample.studio"].map(|s| s).iter().copied().collect::<Vec<_>>());
+    let g = inspect(&h.env(), &a).unwrap();
+    let on = |end: &str| g.items.iter().find(|i| i.path.ends_with(end)).map(|i| i.on);
+    assert_eq!(on("Studio.app"), Some(true));
+    assert_eq!(on("Application Support/com.sample.studio"), Some(true));
+    assert_eq!(on("Preferences/com.sample.studio.plist"), Some(true));
+    assert_eq!(on("Containers/com.sample.studio.share"), Some(true));
+    assert_eq!(on("com.sample.studio.helper.plist"), Some(true));
+    assert_eq!(on("Application Support/Studio"), Some(false), "a name match is only a guess");
+    assert_eq!(on("Caches/com.sample.studiopro"), None, "another app's data");
+    assert_eq!(on("com.unrelated.plist"), None);
+}
+
+#[test]
+fn an_open_app_and_its_data_are_left_alone() {
+    let h = Home::new("openapp");
+    let a = app(&h, "Studio", "com.sample.studio");
+    fs::copy("/bin/sleep", a.join("Contents/MacOS/Studio")).unwrap();
+    h.file("Library/Caches/com.sample.studio/x", 5000);
+    let g = vec![inspect(&h.env(), &a).unwrap()];
+    let keys: Vec<String> = g[0].items.iter().map(|i| i.key.clone()).collect();
+    let mut p = Command::new(a.join("Contents/MacOS/Studio")).arg("30").spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let r = execute(prepare(&g, &keys, false, &h.env()).unwrap(), &h.env(), &AtomicBool::new(false), |_, _| {});
+    let _ = (p.kill(), p.wait());
+    assert!(r.results.iter().all(|r| r.status == Status::Skipped), "{r:?}");
+    assert!(a.exists() && h.0.join("Library/Caches/com.sample.studio/x").exists());
+}
+
+#[test]
+fn a_failed_cask_uninstall_keeps_the_data() {
+    let h = Home::new("cask");
+    let a = app(&h, "Studio", "com.sample.studio");
+    h.file("Library/Caches/com.sample.studio/x", 5000);
+    h.tool("brew", &format!(r#"case "$1" in info) echo '{{"casks":[{{"token":"studio","artifacts":[{{"app":["Studio.app"],"target":"{}"}}]}}]}}';; *) echo 'Error: no' >&2; exit 1;; esac"#, a.display()));
+    let g = vec![inspect(&h.env(), &a).unwrap()];
+    let keys: Vec<String> = g[0].items.iter().map(|i| i.key.clone()).collect();
+    let r = execute(prepare(&g, &keys, false, &h.env()).unwrap(), &h.env(), &AtomicBool::new(false), |_, _| {});
+    assert_eq!((r.results[0].status, r.results[0].detail.as_str()), (Status::Failed, "Error: no"));
+    assert_eq!(r.results[1].status, Status::Skipped);
+    assert!(h.calls().contains("brew uninstall --cask studio"));
+    assert!(h.0.join("Library/Caches/com.sample.studio/x").exists());
+}
+
+#[test]
+fn leftovers_and_startup_items_need_a_missing_app() {
+    let h = Home::new("left");
+    let a = app(&h, "Studio", "com.sample.studio");
+    for d in ["com.sample.studio", "com.sample.sibling", "org.gone.tool", "com.apple.thing", "Plain Name"] {
+        h.file(&format!("Library/Application Support/{d}/x"), BIG);
+    }
+    h.tool("mdfind", &format!("echo '{}'", a.display()));
+    let g = leftovers(&h.env()).unwrap();
+    assert_eq!(g.items.iter().map(|i| i.path.rsplit('/').next().unwrap()).collect::<Vec<_>>(), ["org.gone.tool"]);
+    assert!(!g.items[0].on);
+    h.tool("mdfind", "true");
+    assert!(leftovers(&h.env()).is_none(), "no list of apps means no evidence");
+
+    agent(&h, "gone.plist", Path::new("/Applications/Gone.app/Contents/MacOS/x"));
+    agent(&h, "drive.plist", Path::new("/Volumes/Unplugged/x"));
+    agent(&h, "fine.plist", Path::new("/bin/ls"));
+    let s = startup_items(&h.env()).unwrap();
+    assert_eq!(s.items.iter().map(|i| i.label.as_deref().unwrap()).collect::<Vec<_>>(), ["gone"]);
+}
+
+/// A 24-bit BMP drawn from a function, which macOS can decode like any photo.
+fn picture(h: &Home, rel: &str, w: usize, hgt: usize, f: impl Fn(f32, f32) -> [u8; 3]) {
+    let row = (w * 3).div_ceil(4) * 4;
+    let mut b = Vec::from(*b"BM");
+    for v in [54 + row * hgt, 0, 54, 40, w, hgt] {
+        b.extend((v as u32).to_le_bytes());
+    }
+    b.extend([1, 0, 24, 0]);
+    b.extend([0; 24]);
+    for y in 0..hgt {
+        let mut line: Vec<u8> = (0..w).flat_map(|x| f(x as f32 / w as f32, y as f32 / hgt as f32)).collect();
+        line.resize(row, 0);
+        b.extend(line);
+    }
+    let p = h.file(rel, 0);
+    fs::write(p, b).unwrap();
+}
+
+#[test]
+fn similar_photos_are_grouped_and_the_largest_suggested() {
+    let h = Home::new("photos");
+    let hills = |x: f32, y: f32| if y < 0.4 + 0.2 * (x * 9.0).sin() { [40, 90, 60] } else { [230, (200.0 * y) as u8, 120] };
+    let bars = |x: f32, y: f32| if ((x * 6.0) as i32 + (y * 3.0) as i32) % 2 == 0 { [20, 20, 200] } else { [240, 230, 30] };
+    picture(&h, "Pictures/big.bmp", 640, 480, hills);
+    picture(&h, "Pictures/small.bmp", 320, 240, |x, y| hills(x, y).map(|c| c.saturating_add(6)));
+    picture(&h, "Pictures/bars.bmp", 640, 480, bars);
+    picture(&h, "Pictures/Screenshot 1.bmp", 640, 480, hills);
+    let g = photos(&h.env(), &Progress::default()).unwrap();
+    let similar = group(&g, "similar");
+    assert_eq!(similar.items.iter().map(|i| i.label.as_deref().unwrap()).collect::<Vec<_>>(), ["big.bmp", "small.bmp"]);
+    assert_eq!(similar.items[0].note.as_deref(), Some("Best to keep"));
+    assert_eq!(group(&g, "screenshots").items.len(), 1);
+    let jpeg = cleanup::thumbnail(&h.0.join("Pictures/big.bmp"), 100).unwrap();
+    assert_eq!(&jpeg[..2], [0xFF, 0xD8]);
 }

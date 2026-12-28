@@ -1,7 +1,7 @@
 //! Carries out a reviewed plan. The only module that changes the disk.
 
 use crate::findings::{Act, Group};
-use crate::policy::{allow_cargo, allow_trash, real, Bin, Kind, OpenFiles};
+use crate::policy::{allow_app, allow_cargo, allow_trash, real, Bin, Kind, OpenFiles};
 use crate::Env;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, Metadata};
@@ -83,6 +83,7 @@ pub fn prepare(groups: &[Group], keys: &[String], share: bool, env: &Env) -> Res
         let path = PathBuf::from(&i.path);
         let identity = match i.act {
             Act::Remove(Kind::Temp) => real(&path, &env.temp).ok().map(|m| identity(&m)),
+            Act::App { .. } | Act::Startup { .. } => fs::symlink_metadata(&path).ok().map(|m| identity(&m)),
             Act::Remove(_) | Act::Trash(_) | Act::Copy(_) => real(&path, &env.home).ok().map(|m| identity(&m)),
             _ => None,
         };
@@ -95,7 +96,7 @@ pub fn prepare(groups: &[Group], keys: &[String], share: bool, env: &Env) -> Res
             a => a.clone(),
         };
         steps.push(Step {
-            permanent: !matches!(act, Act::Trash(_) | Act::Duplicate { .. }),
+            permanent: !matches!(act, Act::Trash(_) | Act::Duplicate { .. } | Act::Startup { .. } | Act::Photo(_) | Act::App { cask: None, .. }),
             key: key.clone(), path, identity,
             group: g.name.into(),
             label: i.label.clone().unwrap_or_else(|| i.path.clone()),
@@ -103,6 +104,9 @@ pub fn prepare(groups: &[Group], keys: &[String], share: bool, env: &Env) -> Res
                 Act::Tool { tool, args } => format!("{tool} {}", args.join(" ")),
                 Act::Trash(_) | Act::Duplicate { share: false, .. } => "Move to Trash".into(),
                 Act::Duplicate { .. } => "Share storage".into(),
+                Act::App { cask: Some(c), .. } => format!("brew uninstall --cask {c}"),
+                Act::App { .. } | Act::Startup { .. } => "Move to Trash".into(),
+                Act::Photo(_) => "Move to Recently Deleted".into(),
                 Act::Cargo { triple: Some(_), .. } => "Direct removal".into(),
                 _ => g.method.into(),
             },
@@ -110,12 +114,20 @@ pub fn prepare(groups: &[Group], keys: &[String], share: bool, env: &Env) -> Res
             act,
         });
     }
+    // Startup items first, so nothing restarts the app, then the app, then what it stored.
+    steps.sort_by_key(|s| match s.act { Act::Startup { .. } => 0, Act::App { .. } => 1, _ => 2 });
     Ok(Plan { steps })
 }
 
 struct Run<'a> {
     env: &'a Env,
     open: Option<(Instant, OpenFiles)>,
+    /// Steps macOS confirms with the user are carried out together, so it asks once.
+    photos: Vec<String>,
+    admin: Vec<PathBuf>,
+    together: [Option<Result<(), String>>; 2],
+    /// Why the app being uninstalled is staying, if it is.
+    app_stays: Option<String>,
 }
 
 enum Stop {
@@ -132,7 +144,15 @@ fn skip<T>(r: Result<T, String>) -> Result<T, Stop> {
 pub fn execute(plan: Plan, env: &Env, stop: &AtomicBool, mut on_step: impl FnMut(usize, &Step)) -> Report {
     let free = || scanner::volume(&env.home).map_or(0, |v| v.free);
     let before = free();
-    let mut run = Run { env, open: None };
+    let mut run = Run { env, open: None, photos: vec![], admin: vec![], together: [None, None], app_stays: None };
+    for s in &plan.steps {
+        match &s.act {
+            Act::Photo(id) => run.photos.push(id.clone()),
+            Act::Startup { admin: true, .. } => run.admin.push(s.path.clone()),
+            Act::App { .. } => run.app_stays = run.open_files().ok().and_then(|o| o.runs(&s.path)).map(|_| "The app is open. Quit it, then try again".into()),
+            _ => {}
+        }
+    }
     let mut trashed = 0;
     let mut results = Vec::new();
     for (n, s) in plan.steps.iter().enumerate() {
@@ -147,7 +167,7 @@ pub fn execute(plan: Plan, env: &Env, stop: &AtomicBool, mut on_step: impl FnMut
             Err(Stop::Skip(d)) => (Status::Skipped, d),
             Err(Stop::Fail(d)) => (Status::Failed, d),
         };
-        if status == Status::Done && matches!(s.act, Act::Trash(_) | Act::Duplicate { share: false, .. }) {
+        if status == Status::Done && matches!(s.act, Act::Trash(_) | Act::Duplicate { share: false, .. } | Act::App { cask: None, .. } | Act::Photo(_)) {
             trashed += s.size;
         }
         results.push(StepResult { key: s.key.clone(), group: s.group.clone(), label: s.label.clone(), method: s.method.clone(), status, detail });
@@ -166,7 +186,24 @@ impl Run<'_> {
     }
 
     fn step(&mut self, s: &Step) -> Outcome {
+        // Deleting an app's data while the app stays would just break it.
+        if let Some(why) = &self.app_stays {
+            return Err(Stop::Skip(why.clone()));
+        }
         match &s.act {
+            Act::App { id, cask } => {
+                let r = self.app(s, id, cask.as_deref());
+                if r.is_err() {
+                    self.app_stays = Some("Kept, because the app wasn't removed".into());
+                }
+                r
+            }
+            Act::Startup { admin, app } => self.startup(s, *admin, app.as_deref()),
+            Act::Photo(_) => {
+                let ids = std::mem::take(&mut self.photos);
+                self.together[0].get_or_insert_with(|| crate::library::delete(&ids)).clone().map_err(Stop::Fail)?;
+                Ok("Moved to Recently Deleted in Photos".into())
+            }
             Act::None => Err(Stop::Skip("Nothing to do".into())),
             Act::Tool { tool, args } => self.tool(tool, args.clone()),
             Act::Cargo { target, triple, release } => self.cargo(target, triple.as_deref(), *release),
@@ -192,7 +229,7 @@ impl Run<'_> {
         let base = if kind == Kind::Temp { &self.env.temp } else { &self.env.home };
         let md = skip(kind.allow(&s.path, base))?;
         same(s, &md)?;
-        if kind == Kind::Temp && !crate::system::is_old_temp(&s.path) {
+        if kind == Kind::Temp && !crate::system::is_old_temp(&s.path, self.env.strict_temp) {
             return Err(Stop::Skip("Used in the last 3 days".into()));
         }
         let project = matches!(kind, Kind::NodeModules | Kind::Next | Kind::Venv).then(|| s.path.parent()).flatten();
@@ -205,6 +242,38 @@ impl Run<'_> {
         // remove_dir_all never follows symlinks out of the folder.
         let r = if md.is_dir() { fs::remove_dir_all(&s.path) } else { fs::remove_file(&s.path) };
         r.map(|_| "Removed".into()).map_err(|e| Stop::Fail(format!("Partly removed or refused: {e}")))
+    }
+
+    fn app(&mut self, s: &Step, id: &str, cask: Option<&str>) -> Outcome {
+        let md = skip(allow_app(&s.path, id, &self.env.apps))?;
+        same(s, &md)?;
+        self.open = None; // startup items were just unloaded
+        skip(self.open_files()?.check(&s.path, None))?;
+        match cask {
+            Some(c) => {
+                let done = self.tool("brew", vec!["uninstall".into(), "--cask".into(), c.into()])?;
+                if s.path.exists() { Err(Stop::Fail("Homebrew finished but the app is still there".into())) } else { Ok(done) }
+            }
+            None => to_trash(&s.path).map(|_| "Moved to Trash".into()).map_err(Stop::Fail),
+        }
+    }
+
+    fn startup(&mut self, s: &Step, admin: bool, app: Option<&Path>) -> Outcome {
+        let md = fs::symlink_metadata(&s.path).map_err(|_| Stop::Skip("Already gone".into()))?;
+        same(s, &md)?;
+        skip(crate::apps::allow_startup(&s.path, admin, app, self.env))?;
+        if admin {
+            let env = self.env;
+            // Every path in the shared script is checked, not only this step's.
+            let paths: Vec<PathBuf> = self.admin.iter().filter(|p| **p == s.path || crate::apps::allow_startup(p, true, app, env).is_ok()).cloned().collect();
+            self.together[1].get_or_insert_with(|| crate::apps::remove_as_admin(&paths, env)).clone().map_err(Stop::Fail)?;
+            return if s.path.exists() { Err(Stop::Fail("Still there".into())) } else { Ok("Moved to Trash".into()) };
+        }
+        let domain = format!("gui/{}", unsafe { libc::getuid() });
+        // Fails harmlessly when the item isn't loaded.
+        let _ = self.env.run("launchctl", ["bootout".into(), domain, s.path.to_string_lossy().into_owned()], Duration::from_secs(20));
+        to_trash(&s.path).map_err(Stop::Fail)?;
+        Ok("Unloaded and moved to Trash".into())
     }
 
     /// The copy that stays is compared byte for byte before the other one goes.
@@ -282,7 +351,15 @@ fn to_trash(path: &Path) -> Result<(), String> {
     let mut t = trash::TrashContext::new();
     // The Finder method needs permission to control Finder and plays a sound per file.
     t.set_delete_method(DeleteMethod::NsFileManager);
-    t.delete(path).map_err(|e| e.to_string())
+    match t.delete(path) {
+        Ok(()) => Ok(()),
+        // Apps installed for everyone belong to the system. Finder can ask for the password.
+        Err(_) if path.starts_with("/Applications") => {
+            t.set_delete_method(DeleteMethod::Finder);
+            t.delete(path).map_err(|e| e.to_string())
+        }
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn remove_old(path: &Path, cutoff: i64, open: &OpenFiles) -> std::io::Result<u64> {

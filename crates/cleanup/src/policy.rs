@@ -3,7 +3,7 @@
 
 use std::fs::{self, Metadata};
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -94,7 +94,15 @@ pub enum Bin {
     Ollama,
     MailDownload,
     Backup,
+    /// Something an app stored in Library.
+    AppData,
 }
+
+/// Folders in Library where each app keeps things under its own name.
+pub const APP_DATA: &[&str] = &[
+    "Application Support", "Caches", "Logs", "Preferences", "Preferences/ByHost", "Saved Application State", "HTTPStorages", "WebKit", "Cookies",
+    "Containers", "Group Containers", "Application Scripts",
+];
 
 pub fn allow_trash(bin: Bin, path: &Path, home: &Path) -> Result<Metadata, String> {
     let md = real(path, home)?;
@@ -106,6 +114,11 @@ pub fn allow_trash(bin: Bin, path: &Path, home: &Path) -> Result<Metadata, Strin
         Bin::Download => parent == Path::new("Downloads") || parent == Path::new("Desktop"),
         Bin::Ollama => rel == Path::new(".ollama/models"),
         Bin::MailDownload => parent == Path::new("Library/Containers/com.apple.mail/Data/Library/Mail Downloads"),
+        Bin::AppData => {
+            let name = rel.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+            let apple = ["com.apple.", "group.com.apple.", "apple"].iter().any(|p| name.starts_with(p)) || ["byhost", "mobilesync", "crashreporter", "clouddocs", "addressbook", "knowledge", "dock"].contains(&name.as_str());
+            !apple && !name.starts_with('.') && APP_DATA.iter().any(|d| parent == Path::new("Library").join(d))
+        }
         Bin::Backup => parent == Path::new("Library/Application Support/MobileSync/Backup"),
     };
     if ok {
@@ -130,7 +143,22 @@ pub fn allow_cargo(target: &Path, home: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A bundle ID, if the folder really is a third-party app in one of `roots`, at most one folder deep.
+pub fn allow_app(path: &Path, id: &str, roots: &[PathBuf]) -> Result<Metadata, String> {
+    let root = roots.iter().find(|r| path.starts_with(r)).ok_or("Not in an Applications folder")?;
+    let md = real(path, root)?;
+    let depth = path.strip_prefix(root).map_or(9, |r| r.components().count());
+    if !md.is_dir() || depth > 2 || path.extension().is_none_or(|e| e != "app") {
+        return Err("Not an app".into());
+    }
+    if id.starts_with("com.apple.") || crate::apps::bundle_id(path).as_deref() != Some(id) {
+        return Err("Not the app you reviewed".into());
+    }
+    Ok(md)
+}
+
 /// Files the user's processes have open, taken at one moment.
+#[derive(Default)]
 pub struct OpenFiles(Vec<(String, bool, String)>);
 
 const SHELLS: &[&str] = &["zsh", "bash", "sh", "fish", "login", "tmux", "screen"];
@@ -157,6 +185,12 @@ impl OpenFiles {
 
     fn under<'a>(&'a self, dir: &'a Path) -> impl Iterator<Item = &'a (String, bool, String)> {
         self.0.iter().filter(move |(_, _, p)| Path::new(p).starts_with(dir))
+    }
+
+    /// Whether the app's own main program is running, as opposed to a background helper.
+    pub fn runs(&self, app: &Path) -> Option<()> {
+        let main = app.join("Contents/MacOS");
+        self.0.iter().any(|(_, _, p)| Path::new(p).starts_with(&main)).then_some(())
     }
 
     pub fn has(&self, file: &Path) -> bool {

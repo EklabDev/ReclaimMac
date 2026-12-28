@@ -19,12 +19,12 @@ pub fn full_disk_access(home: &Path) -> bool {
 }
 
 /// Size, and the latest change to anything inside. None if part of it can't be read.
-fn measure(path: &Path) -> Option<(u64, i64)> {
+pub(crate) fn measure(path: &Path, strict: bool) -> Option<(u64, i64)> {
     let md = fs::symlink_metadata(path).ok()?;
-    let mut total = (md.blocks() * 512, if md.is_dir() { 0 } else { md.mtime().max(md.ctime().min(md.mtime())) });
+    let mut total = (md.blocks() * 512, if md.is_dir() { 0 } else { if strict { md.mtime().max(md.ctime()) } else { md.mtime() } });
     if md.is_dir() {
         for e in fs::read_dir(path).ok()? {
-            let (size, newest) = measure(&e.ok()?.path())?;
+            let (size, newest) = measure(&e.ok()?.path(), strict)?;
             total = (total.0 + size, total.1.max(newest));
         }
         if total.1 == 0 {
@@ -34,8 +34,8 @@ fn measure(path: &Path) -> Option<(u64, i64)> {
     Some(total)
 }
 
-pub fn is_old_temp(path: &Path) -> bool {
-    measure(path).is_some_and(|(_, newest)| newest < scanner::now() - TEMP_DAYS * 86_400)
+pub fn is_old_temp(path: &Path, strict: bool) -> bool {
+    measure(path, strict).is_some_and(|(_, newest)| newest < scanner::now() - TEMP_DAYS * 86_400)
 }
 
 pub fn temporary(env: &Env) -> Option<Group> {
@@ -46,7 +46,7 @@ pub fn temporary(env: &Env) -> Option<Group> {
         if name.starts_with("com.apple.") || e.file_type().ok()?.is_symlink() {
             return None;
         }
-        let (size, newest) = measure(&e.path())?;
+        let (size, newest) = measure(&e.path(), env.strict_temp)?;
         (newest < now - TEMP_DAYS * 86_400 && size > 0).then(|| Item {
             key: format!("temp:{name}"), id: None, path: e.path().to_string_lossy().into_owned(), label: Some(name), size,
             age_days: Some(((now - newest) / 86_400) as u32), note: None, blocked: None, set: None, on: false, act: Act::Remove(Kind::Temp),
@@ -88,7 +88,7 @@ pub fn system_data(scan: &Scan, groups: &[Group], temp: u64, home_in_scan: &Path
     let system: u64 = groups.iter().filter(|g| matches!(g.key, "caches" | "logs")).map(|g| g.size).sum();
     let backups: u64 = groups.iter().filter(|g| g.key == "backup").map(|g| g.size).sum();
     let mail: u64 = groups.iter().filter(|g| matches!(g.key, "mail" | "applemail" | "outlook")).map(|g| g.size).sum();
-    let vm = measure(Path::new("/private/var/vm")).map_or(0, |m| m.0);
+    let vm = measure(Path::new("/private/var/vm"), false).map_or(0, |m| m.0);
     let part = |name, detail: &str, size, screen| Part { name, detail: detail.into(), size, screen };
 
     let mut parts = vec![

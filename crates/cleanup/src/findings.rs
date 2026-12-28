@@ -37,6 +37,12 @@ pub enum Act {
     Copy(Vec<PathBuf>),
     /// A chosen copy, and the identical file that stays.
     Duplicate { keep: PathBuf, share: bool },
+    /// An application, by bundle ID, and its Homebrew cask if it has one.
+    App { id: String, cask: Option<String> },
+    /// A startup item. `app` is the application it belongs to, or None if its program must be gone.
+    Startup { admin: bool, app: Option<PathBuf> },
+    /// A picture in the Photos library, by its identifier.
+    Photo(String),
 }
 
 #[derive(Serialize, Debug, Clone)]
