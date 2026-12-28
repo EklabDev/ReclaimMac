@@ -1,9 +1,7 @@
 //! Read-only disk scanner. Nothing in this crate changes the disk.
 
-mod findings;
 mod view;
 
-pub use findings::{findings, Area, Group, Item, Risk};
 pub use view::{View, ViewKind};
 
 use rayon::prelude::*;
@@ -20,6 +18,8 @@ use std::sync::Mutex;
 const FILE_NODE_MIN: u64 = 5_000_000;
 /// iCloud placeholder. Listing such a folder would trigger a download.
 const SF_DATALESS: u32 = 0x4000_0000;
+/// Folders whose changes say nothing about whether a project is being worked on.
+const NOT_SOURCE: &[&str] = &["target", "node_modules", ".next", ".venv", "dist", "build", "__pycache__", ".git"];
 
 #[derive(Debug, Default, Clone)]
 pub struct Node {
@@ -29,6 +29,8 @@ pub struct Node {
     pub files: u64,
     /// Sum of size × modification time, so a folder's age reflects where its bytes are.
     weighted_mtime: f64,
+    /// Latest file change, ignoring build output, dependencies and Git's own files.
+    pub newest: i64,
     pub is_dir: bool,
     pub denied: bool,
     /// Holds CACHEDIR.TAG, which Cargo writes into its build folders.
@@ -43,6 +45,10 @@ pub struct Node {
 impl Node {
     pub fn age_days(&self, now: i64) -> Option<u32> {
         age(self.weighted_mtime, self.size, now)
+    }
+    /// Days since anything in a project was edited.
+    pub fn idle_days(&self, now: i64) -> Option<u32> {
+        (self.newest > 0).then(|| ((now - self.newest).max(0) / 86_400) as u32)
     }
     pub fn child(&self, name: &str) -> Option<&Node> {
         self.children.iter().find(|c| c.name == name)
@@ -143,6 +149,9 @@ fn walk(ctx: &Ctx, path: &Path, name: String, md: &Metadata) -> Node {
         }
         let size = md.blocks() * 512;
         let weighted = size as f64 * md.mtime() as f64;
+        if name != ".DS_Store" {
+            node.newest = node.newest.max(md.mtime());
+        }
         seen += 1;
         bytes += size;
         if size >= FILE_NODE_MIN {
@@ -165,6 +174,9 @@ fn walk(ctx: &Ctx, path: &Path, name: String, md: &Metadata) -> Node {
         node.size += c.size;
         node.files += c.files;
         node.weighted_mtime += c.weighted_mtime;
+        if c.is_dir && !NOT_SOURCE.contains(&c.name.as_str()) {
+            node.newest = node.newest.max(c.newest);
+        }
     }
     node.children.sort_unstable_by(|a, b| b.size.cmp(&a.size));
     node.children.shrink_to_fit();

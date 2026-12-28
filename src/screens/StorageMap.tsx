@@ -5,7 +5,7 @@ import { Treemap } from "../components/Treemap";
 import { Button, Card, Page, Segmented } from "../components/ui";
 import { age, AGES, ageStep, bytes, homePath, plural } from "../format";
 
-export function StorageMap() {
+export function StorageMap({ stale }: { stale: boolean }) {
   const [trail, setTrail] = useState<View[]>([]);
   const [focus, setFocus] = useState<View | null>(null);
   const [mode, setMode] = useState<"map" | "list">("map");
@@ -29,7 +29,7 @@ export function StorageMap() {
   const info = focus ?? here;
 
   return (
-    <Page title="Storage map" sub="Block size shows space used. Colour shows age." actions={
+    <Page title="Storage map" sub={stale ? "This map is from before your last clean-up. Scan again to update it." : "Block size shows space used. Colour shows age."} actions={
       <Segmented label="View as" value={mode} onChange={setMode} options={[["map", "Map"], ["list", "List"]]} />
     }>
       <div className="flex h-full min-h-80 flex-col gap-3">

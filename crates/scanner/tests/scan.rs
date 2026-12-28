@@ -1,4 +1,4 @@
-use scanner::{findings, scan, Area, Progress};
+use scanner::{scan, Progress};
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -77,28 +77,4 @@ fn cancel_stops_the_scan() {
     let p = Progress::default();
     p.cancel.store(true, Ordering::Relaxed);
     assert_eq!(scan(&t.0, &p).err().unwrap().kind(), std::io::ErrorKind::Interrupted);
-}
-
-#[test]
-fn findings_need_evidence_and_count_once() {
-    let t = Tmp::new("find");
-    t.file("code/rusty/target/CACHEDIR.TAG", 10);
-    t.file("code/rusty/target/debug/a", 6_000_000);
-    t.file("code/java/target/classes", 6_000_000); // Maven: no Cargo tag
-    t.file("code/web/node_modules/x/node_modules/y", 6_000_000);
-    t.file("Library/Caches/pip/x", 6_000_000);
-    t.file("Library/Caches/com.example/x", 6_000_000);
-    t.file("movie.mov", 6_000_000); // neither large nor old
-    let s = scan(&t.0, &Progress::default()).unwrap();
-    let g = findings(&s, &t.0);
-    let get = |k: &str| g.iter().find(|g| g.key == k).unwrap();
-    assert_eq!(get("rust").items.len(), 1);
-    assert!(get("rust").items[0].path.ends_with("rusty/target"));
-    assert_eq!(get("node").items.len(), 1);
-    assert_eq!(get("caches").items.len(), 1);
-    assert_eq!(get("pip").area, Area::Developer);
-    assert!(g.iter().all(|g| g.area != Area::Files));
-    for i in g.iter().flat_map(|g| &g.items) {
-        assert_eq!(s.path(&i.id).unwrap().to_string_lossy(), i.path);
-    }
 }

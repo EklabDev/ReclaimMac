@@ -1,16 +1,17 @@
-import { AppWindow, Code, Files, Gauge, Image, LayoutDashboard, SlidersHorizontal } from "lucide-react";
+import { AppWindow, Code, Files, Gauge, History as Clock, Image, LayoutDashboard, SlidersHorizontal } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { cancelScan, getVolume, isDemo, startScan, type Scope, type Summary, type Tick, type Volume } from "./api";
+import { cancelScan, getVolume, isDemo, startScan, type Report, type Scope, type Summary, type Tick, type Volume } from "./api";
 import { Button, Empty, Page } from "./components/ui";
 import { bytes } from "./format";
 import { Cleanup } from "./screens/Cleanup";
+import { History } from "./screens/History";
 import { Overview } from "./screens/Overview";
 import { Apps, Photos } from "./screens/Previews";
 import { StorageMap } from "./screens/StorageMap";
 
 const NAV = [
   ["overview", "Overview", Gauge], ["map", "Storage map", LayoutDashboard], ["developer", "Developer", Code],
-  ["system", "System", SlidersHorizontal], ["apps", "Apps", AppWindow], ["files", "Files", Files], ["photos", "Photos", Image],
+  ["system", "System", SlidersHorizontal], ["apps", "Apps", AppWindow], ["files", "Files", Files], ["photos", "Photos", Image], ["history", "History", Clock],
 ] as const;
 export type Screen = (typeof NAV)[number][0];
 
@@ -21,6 +22,7 @@ export default function App() {
   const [tick, setTick] = useState<Tick | null>(null);
   const [scope, setScope] = useState<Scope>("home");
   const [error, setError] = useState<string | null>(null);
+  const [stale, setStale] = useState(false);
 
   const refresh = useCallback(() => getVolume().then(setVolume, (e) => setError(String(e))), []);
   useEffect(() => { void refresh(); }, [refresh]);
@@ -28,9 +30,20 @@ export default function App() {
   const run = async () => {
     setError(null);
     setTick({ files: 0, bytes: 0 });
-    try { setScan(await startScan(scope, setTick)); }
+    try { setScan(await startScan(scope, setTick)); setStale(false); }
     catch (e) { setError(String(e).includes("cancelled") ? "Scan stopped." : String(e)); }
     setTick(null);
+    void refresh();
+  };
+
+  // Drop what's gone from the lists. The map keeps the old picture until the next scan.
+  const cleaned = (r: Report) => {
+    const done = new Set(r.results.filter((s) => s.status === "done").map((s) => s.key));
+    if (done.size) setStale(true);
+    setScan((s) => s && { ...s, groups: s.groups.map((g) => {
+      const items = g.items.filter((i) => !done.has(i.key));
+      return { ...g, items, size: items.reduce((t, i) => t + i.size, 0) };
+    }).filter((g) => g.items.length) });
     void refresh();
   };
 
@@ -51,15 +64,16 @@ export default function App() {
             </button>
           ))}
         </nav>
-        <p className="mt-auto px-2.5 text-[11.5px] text-muted">{isDemo ? "Browser demo with made-up data" : "Preview build. Reads only."}</p>
+        <p className="mt-auto px-2.5 text-[11.5px] text-muted">{isDemo && "Browser demo with made-up data"}</p>
       </aside>
       <main className="min-w-0 flex-1">
-        {screen === "overview" ? <Overview {...{ volume, scan, tick, error, scope, setScope }} onScan={run} onCancel={() => void cancelScan()} go={setScreen} />
+        {screen === "overview" ? <Overview {...{ volume, scan, tick, error, scope, setScope, stale }} onScan={run} onCancel={() => void cancelScan()} go={setScreen} />
           : needsScan ? <Page title={title}><Empty title={tick ? "Scanning…" : "Nothing scanned yet"} action={!tick && <Button primary onClick={run}>{scope === "home" ? "Scan home folder" : "Scan whole disk"}</Button>}>
               {tick ? "Results appear here when the scan finishes." : error ?? "Scanning only reads your files. It never changes them."}</Empty></Page>
-          : screen === "map" ? <StorageMap key={scan!.finishedAt} />
+          : screen === "map" ? <StorageMap key={scan!.finishedAt} stale={stale} />
+          : screen === "history" ? <History />
           : screen === "apps" ? <Apps /> : screen === "photos" ? <Photos />
-          : <Cleanup key={screen + scan!.finishedAt} area={screen} groups={scan!.groups.filter((g) => g.area === screen)} />}
+          : <Cleanup key={screen + scan!.finishedAt} area={screen} groups={scan!.groups.filter((g) => g.area === screen)} onCleaned={cleaned} />}
       </main>
     </div>
   );

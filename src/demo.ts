@@ -1,4 +1,4 @@
-import type { Group, Risk, Area, Summary, Tick, View, Volume } from "./api";
+import type { Area, Group, Report, Risk, Step, Summary, Tick, View, Volume } from "./api";
 
 const GB = 1e9;
 export const volume: Volume = { total: 994 * GB, free: 40 * GB };
@@ -45,8 +45,11 @@ export const view = (id: number[]) => {
 };
 
 const g = (key: string, area: Area, name: string, detail: string, method: string, risk: Risk, items: [string, number, number][]): Group => ({
-  key, area, name, detail, method, risk, size: items.reduce((s, i) => s + i[1] * GB, 0),
-  items: items.map(([p, gb, ageDays]) => ({ id: [], path: `/Users/demo/${p}`, size: gb * GB, ageDays })),
+  key, area, name, detail, method, risk, projects: ["rust", "node"].includes(key), size: items.reduce((s, i) => s + i[1] * GB, 0),
+  items: items.map(([p, gb, ageDays]) => ({
+    key: `${key}:${p}`, id: [], path: `/Users/demo/${p}`, label: null, size: gb * GB, ageDays,
+    note: p.includes("harbor/target") ? "Installers are kept" : null, blocked: p.includes("Browser") ? "Managed by macOS" : null,
+  })),
 });
 const groups: Group[] = [
   g("rust", "developer", "Rust build folders", "Rebuilt the next time you compile", "cargo clean", "review", [["Developer/atlas/target", 41, 95], ["Developer/harbor/target", 28, 230], ["Developer/notes-app/target", 17, 820]]),
@@ -69,3 +72,19 @@ export async function scan(onTick: (t: Tick) => void): Promise<Summary> {
   }
   return { size: root.size, files: root.files, denied: 3, finishedAt: Date.now() / 1000, groups };
 }
+
+let steps: (Step & { key: string })[] = [];
+const past: Report[] = [];
+export function prepare(keys: string[]) {
+  steps = groups.flatMap((g) => g.items.filter((i) => keys.includes(i.key)).map((i) => ({ key: i.key, group: g.name, label: i.path, method: g.method, size: i.size, permanent: g.method !== "Move to Trash" })));
+  return { steps };
+}
+export async function clean(onStep: (n: number) => void): Promise<Report> {
+  for (let i = 0; i < steps.length; i++) { onStep(i); await new Promise((r) => setTimeout(r, 500)); }
+  const results = steps.map((s, i) => ({ ...s, status: i === 1 ? "skipped" as const : "done" as const, detail: i === 1 ? "In use by node" : "Removed" }));
+  const freed = steps.filter((s, i) => i !== 1 && s.permanent).reduce((t, s) => t + s.size, 0);
+  const report = { at: Date.now() / 1000, freed, trashed: 0, results };
+  past.unshift(report);
+  return report;
+}
+export const history = () => past;

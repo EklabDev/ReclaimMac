@@ -4,8 +4,8 @@ import type { Screen } from "../App";
 import { Button, Card, Page, Segmented } from "../components/ui";
 import { bytes, count, plural } from "../format";
 
-export function Overview({ volume, scan, tick, error, scope, setScope, onScan, onCancel, go }: {
-  volume: Volume | null; scan: Summary | null; tick: Tick | null; error: string | null;
+export function Overview({ volume, scan, tick, error, scope, setScope, stale, onScan, onCancel, go }: {
+  volume: Volume | null; stale: boolean; scan: Summary | null; tick: Tick | null; error: string | null;
   scope: Scope; setScope: (s: Scope) => void; onScan: () => void; onCancel: () => void; go: (s: Screen) => void;
 }) {
   const found = (area: string) => scan?.groups.filter((g) => g.area === area).reduce((s, g) => s + g.size, 0) ?? 0;
@@ -43,8 +43,9 @@ export function Overview({ volume, scan, tick, error, scope, setScope, onScan, o
       <div className="mb-3 min-h-5 text-muted" aria-live="polite">
         {error ? <span className="text-note">{error}</span>
           : tick ? <span className="num">Scanning… {count(tick.files)} files, {bytes(tick.bytes)}</span>
+          : stale ? "You've cleaned up since this scan. Scan again to update the figures and the map."
           : scan ? <>Scanned {count(scan.files)} files.{scan.denied > 0 && ` ${plural(scan.denied, "folder")} couldn't be read, so totals may be low.`}</>
-          : "Scan to see what's using space. Scanning only reads; it never changes your files."}
+          : "Scan to see what's using space. Nothing is removed until you review it."}
       </div>
 
       <Card className="divide-y divide-line">

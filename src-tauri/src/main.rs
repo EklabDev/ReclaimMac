@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use scanner::{Group, Progress, Scan, View, Volume};
+use cleanup::{Env, Group, Plan, Report};
+use scanner::{Progress, Scan, View, Volume};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::{atomic::Ordering::Relaxed, Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{ipc::Channel, Manager, State};
 
@@ -14,6 +16,11 @@ const DATA: &str = "/System/Volumes/Data";
 struct AppState {
     scan: Mutex<Option<Arc<Scan>>>,
     running: Mutex<Option<Arc<Progress>>>,
+    groups: Mutex<Vec<Group>>,
+    /// What the user is looking at in the review sheet. Only this can be carried out.
+    plan: Mutex<Option<Plan>>,
+    /// Set while cleaning; true asks it to stop after the current step.
+    cleaning: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -55,10 +62,13 @@ fn volume() -> Result<Volume, String> {
 #[tauri::command]
 async fn start_scan(app: tauri::AppHandle, state: State<'_, AppState>, scope: Scope, on_tick: Channel<Tick>) -> Result<Summary, String> {
     let home = home(&app)?;
-    let (root, home) = match scope {
-        Scope::Home => (home.clone(), home),
+    let (root, home_in_scan) = match scope {
+        Scope::Home => (home.clone(), home.clone()),
         Scope::Disk => (DATA.into(), Path::new(DATA).join(home.strip_prefix("/").unwrap_or(&home))),
     };
+    if state.cleaning.lock().unwrap().is_some() {
+        return Err("Wait for cleaning to finish".into());
+    }
     let progress = Arc::new(Progress::default());
     {
         let mut running = state.running.lock().unwrap();
@@ -81,7 +91,8 @@ async fn start_scan(app: tauri::AppHandle, state: State<'_, AppState>, scope: Sc
             let scan = scanner::scan(&root, &worker);
             drop(done);
             scan.map(|scan| {
-                let groups = scanner::findings(&scan, &home);
+                let mut groups = cleanup::findings(&scan, &home_in_scan, &home);
+                cleanup::probe(&mut groups, &Env::new(&home));
                 (scan, groups)
             })
         })
@@ -90,7 +101,9 @@ async fn start_scan(app: tauri::AppHandle, state: State<'_, AppState>, scope: Sc
     *state.running.lock().unwrap() = None;
 
     let (scan, groups) = result.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-    let summary = Summary { size: scan.tree.size, files: scan.tree.files, denied: scan.denied, finished_at: scan.finished_at, groups };
+    let summary = Summary { size: scan.tree.size, files: scan.tree.files, denied: scan.denied, finished_at: scan.finished_at, groups: groups.clone() };
+    *state.groups.lock().unwrap() = groups;
+    *state.plan.lock().unwrap() = None;
     *state.scan.lock().unwrap() = Some(Arc::new(scan));
     Ok(summary)
 }
@@ -115,10 +128,74 @@ fn reveal(state: State<AppState>, id: Vec<usize>) -> Result<(), String> {
     ok.success().then_some(()).ok_or_else(|| "Finder couldn't show this item".into())
 }
 
+#[tauri::command]
+fn prepare_clean(app: tauri::AppHandle, state: State<AppState>, keys: Vec<String>) -> Result<tauri::ipc::Response, String> {
+    let plan = cleanup::prepare(&state.groups.lock().unwrap(), &keys, &Env::new(&home(&app)?))?;
+    let json = serde_json::to_string(&plan).map_err(|e| e.to_string())?;
+    *state.plan.lock().unwrap() = Some(plan);
+    Ok(tauri::ipc::Response::new(json))
+}
+
+/// Carries out the plan last returned by `prepare_clean`, once.
+#[tauri::command]
+async fn run_clean(app: tauri::AppHandle, state: State<'_, AppState>, on_step: Channel<usize>) -> Result<Report, String> {
+    let env = Env::new(&home(&app)?);
+    let log = history_file(&app)?;
+    if state.running.lock().unwrap().is_some() {
+        return Err("Wait for the scan to finish".into());
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let mut cleaning = state.cleaning.lock().unwrap();
+        if cleaning.is_some() {
+            return Err("Already cleaning".into());
+        }
+        *cleaning = Some(stop.clone());
+    }
+    let plan = state.plan.lock().unwrap().take();
+    let result = match plan {
+        None => Err("Review what you picked first".to_string()),
+        Some(plan) => tauri::async_runtime::spawn_blocking(move || {
+            let report = cleanup::execute(plan, &env, &stop, |n, _| {
+                let _ = on_step.send(n);
+            });
+            if let Err(e) = cleanup::history::append(&log, &report) {
+                eprintln!("history not saved: {e}");
+            }
+            report
+        })
+        .await
+        .map_err(|e| e.to_string()),
+    };
+    *state.cleaning.lock().unwrap() = None;
+    let report = result?;
+    let done: std::collections::HashSet<_> = report.results.iter().filter(|r| r.status == cleanup::Status::Done).map(|r| r.key.as_str()).collect();
+    for g in state.groups.lock().unwrap().iter_mut() {
+        g.items.retain(|i| !done.contains(i.key.as_str()));
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+fn stop_clean(state: State<AppState>) {
+    if let Some(s) = &*state.cleaning.lock().unwrap() {
+        s.store(true, Relaxed);
+    }
+}
+
+fn history_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("history.jsonl"))
+}
+
+#[tauri::command]
+fn history(app: tauri::AppHandle) -> Result<Vec<Report>, String> {
+    Ok(cleanup::history::read(&history_file(&app)?))
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![volume, start_scan, cancel_scan, storage_view, reveal])
+        .invoke_handler(tauri::generate_handler![volume, start_scan, cancel_scan, storage_view, reveal, prepare_clean, run_clean, stop_clean, history])
         .run(tauri::generate_context!())
         .expect("could not start ReclaimMac");
 }

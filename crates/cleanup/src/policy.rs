@@ -1,0 +1,157 @@
+//! The last word on whether a path may be touched. Every rule is re-checked at the moment of
+//! removal, because the disk may have changed since the scan.
+
+use std::fs::{self, Metadata};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path};
+use std::process::Command;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    NodeModules,
+    Next,
+    Venv,
+    DerivedData,
+    Cache,
+    Log,
+    TrashItem,
+}
+
+impl Kind {
+    /// Proof that the folder is what its name suggests.
+    pub fn evidence(self, path: &Path) -> Result<(), String> {
+        let beside = |f: &str| path.parent().is_some_and(|p| p.join(f).is_file());
+        let named = |n: &str| path.file_name().is_some_and(|f| f == n);
+        let ok = match self {
+            Kind::NodeModules => named("node_modules") && beside("package.json"),
+            Kind::Next => named(".next") && beside("package.json"),
+            Kind::Venv => named(".venv") && path.join("pyvenv.cfg").is_file(),
+            _ => true,
+        };
+        ok.then_some(()).ok_or_else(|| match self {
+            Kind::Venv => "Not a recognised Python environment".into(),
+            _ => "No package.json beside this folder".into(),
+        })
+    }
+
+    fn place(self, rel: &Path) -> bool {
+        let parent = rel.parent().unwrap_or(Path::new(""));
+        let name = rel.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let hidden_above = parent.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
+        match self {
+            Kind::NodeModules | Kind::Next | Kind::Venv => !rel.starts_with("Library") && !hidden_above && parent != Path::new(""),
+            Kind::DerivedData => rel == Path::new("Library/Developer/Xcode/DerivedData"),
+            Kind::Cache => parent == Path::new("Library/Caches") && !name.starts_with("com.apple.") && name != "CloudKit",
+            Kind::Log => parent == Path::new("Library/Logs"),
+            Kind::TrashItem => parent == Path::new(".Trash"),
+        }
+    }
+
+    pub fn allow(self, path: &Path, home: &Path) -> Result<Metadata, String> {
+        let md = real(path, home)?;
+        if !self.place(path.strip_prefix(home).map_err(|_| "Outside your home folder")?) {
+            return Err("This location is protected".into());
+        }
+        self.evidence(path)?;
+        Ok(md)
+    }
+}
+
+/// The path is exactly what it says: inside home, on the same volume, with no symlink anywhere.
+pub fn real(path: &Path, home: &Path) -> Result<Metadata, String> {
+    let rel = path.strip_prefix(home).map_err(|_| "Outside your home folder")?;
+    if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err("This location is protected".into());
+    }
+    let md = fs::symlink_metadata(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "Already gone".to_string(),
+        _ => format!("Can't be read: {e}"),
+    })?;
+    if md.is_symlink() {
+        return Err("This is a link to somewhere else".into());
+    }
+    let resolved = fs::canonicalize(path).map_err(|e| e.to_string())?;
+    let base = fs::canonicalize(home).map_err(|e| e.to_string())?;
+    if resolved != base.join(rel) {
+        return Err("The path goes through a link".into());
+    }
+    if md.dev() != fs::metadata(home).map_err(|e| e.to_string())?.dev() {
+        return Err("On another disk".into());
+    }
+    Ok(md)
+}
+
+/// Large personal files, or a model folder whose app is gone. Nothing else goes to Trash.
+pub fn allow_trash(path: &Path, home: &Path) -> Result<Metadata, String> {
+    let md = real(path, home)?;
+    let rel = path.strip_prefix(home).unwrap();
+    let file = md.is_file() && !rel.starts_with("Library") && !rel.to_string_lossy().split('/').any(|p| p.starts_with('.'));
+    if file || rel == Path::new(".ollama/models") {
+        Ok(md)
+    } else {
+        Err("This location is protected".into())
+    }
+}
+
+pub fn allow_cargo(target: &Path, home: &Path) -> Result<(), String> {
+    real(target, home)?;
+    if target.file_name().is_none_or(|n| n != "target") {
+        return Err("Not a Cargo build folder".into());
+    }
+    let tag = fs::read_to_string(target.join("CACHEDIR.TAG")).unwrap_or_default();
+    if !tag.contains("created by cargo") {
+        return Err("Not marked as a Cargo build folder".into());
+    }
+    if !target.with_file_name("Cargo.toml").is_file() {
+        return Err("No Cargo.toml beside this folder".into());
+    }
+    Ok(())
+}
+
+/// Files the user's processes have open, taken at one moment.
+pub struct OpenFiles(Vec<(String, bool, String)>);
+
+const SHELLS: &[&str] = &["zsh", "bash", "sh", "fish", "login", "tmux", "screen"];
+
+impl OpenFiles {
+    pub fn now() -> Result<Self, String> {
+        let uid = unsafe { libc::getuid() }.to_string();
+        let out = Command::new("/usr/sbin/lsof").args(["-nP", "-w", "-u", &uid, "-F", "pcfn"]).output().map_err(|e| e.to_string())?;
+        let me = std::process::id().to_string();
+        let (mut list, mut pid, mut cmd, mut cwd) = (vec![], String::new(), String::new(), false);
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let Some((tag, rest)) = line.split_at_checked(1) else { continue };
+            match tag {
+                "p" => pid = rest.into(),
+                "c" => cmd = rest.into(),
+                "f" => cwd = rest == "cwd",
+                "n" if pid != me && rest.starts_with('/') => list.push((cmd.clone(), cwd, rest.to_string())),
+                _ => {}
+            }
+        }
+        // Never read "nothing reported" as "nothing in use".
+        if list.is_empty() { Err("Couldn't check which files are in use".into()) } else { Ok(OpenFiles(list)) }
+    }
+
+    fn under<'a>(&'a self, dir: &'a Path) -> impl Iterator<Item = &'a (String, bool, String)> {
+        self.0.iter().filter(move |(_, _, p)| Path::new(p).starts_with(dir))
+    }
+
+    pub fn has(&self, file: &Path) -> bool {
+        self.under(file).next().is_some()
+    }
+
+    /// Fails if a program has something open inside `path`, or is running from `project`.
+    pub fn check(&self, path: &Path, project: Option<&Path>) -> Result<(), String> {
+        // lsof reports resolved paths.
+        let path = fs::canonicalize(path).unwrap_or(path.into());
+        let project = project.map(|p| fs::canonicalize(p).unwrap_or(p.into()));
+        let user = self.under(&path).next().or_else(|| {
+            self.0.iter().find(|(cmd, cwd, p)| *cwd && !SHELLS.contains(&cmd.as_str()) && project.as_ref().is_some_and(|d| Path::new(p).starts_with(d)))
+        });
+        match user {
+            Some((cmd, ..)) => Err(format!("In use by {}", cmd.replace("\\x20", " "))),
+            None => Ok(()),
+        }
+    }
+}
