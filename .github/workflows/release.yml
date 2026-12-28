@@ -1,12 +1,12 @@
-# Builds ReclaimMac and puts it on the release page of a tag.
-#   git tag 1.1 && git push origin 1.1
+# Spare way to build ReclaimMac for an existing tag. Only runs when started by hand:
+#   gh workflow run release.yml --ref 1.1
+# or "Run workflow" in the Actions tab, with the tag chosen instead of a branch.
+# Releases are normally built, signed and notarized on a Mac. This one is not notarized,
+# so it stops if the release already has a disk image.
 # A tag with a dash, such as 1.2.0-rc-1, becomes a pre-release.
-# To run a tag again: "Re-run jobs" on its run in the Actions tab.
 name: Release
 
-on:
-  push:
-    tags: ["[0-9]*", "v[0-9]*"]
+on: workflow_dispatch
 
 permissions:
   contents: write
@@ -24,8 +24,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Check that the tag matches the app's version
+      - name: Check the tag, and that it has no disk image yet
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ $GITHUB_REF_TYPE != tag ]]; then
+            echo "::error::Choose a tag to run this for, not the branch $TAG"
+            exit 1
+          fi
           version=$(jq -r .version src-tauri/tauri.conf.json)
           wanted=${TAG#v}
           while [[ $wanted != *.*.* ]]; do wanted+=.0; done
@@ -33,7 +39,12 @@ jobs:
             echo "::error::Tag $TAG does not match version $version in src-tauri/tauri.conf.json"
             exit 1
           fi
-          echo "DMG=ReclaimMac-$version-mac-arm64.dmg" >> "$GITHUB_ENV"
+          DMG=ReclaimMac-$version-mac-arm64.dmg
+          if gh release view "$TAG" --json assets --jq '.assets[].name' 2> /dev/null | grep -qxF "$DMG"; then
+            echo "::error::Release $TAG already has $DMG. Delete it there first to replace it with a build that is not notarized"
+            exit 1
+          fi
+          echo "DMG=$DMG" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@v7
         with:

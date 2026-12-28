@@ -2,16 +2,16 @@
 
 ## Publish a version
 
-1. Set the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, run `cargo check`, and commit.
-2. Tag it and push: `git tag 1.1 && git push origin main 1.1`
+1. Set the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, run `cargo check`, commit and push.
+   A version with a dash, such as `1.2.0-rc-1`, becomes a pre-release.
+2. Run EKLab's `release-tauri.sh ReclaimMac` on a Mac that has the Developer ID certificate. It tests, builds for Apple
+   silicon, signs and notarizes the app, makes the tag, and puts the disk image on the release page.
 
-GitHub Actions (`.github/workflows/release.yml`) then tests, builds for Apple silicon, and puts the disk image on the
-release page. A tag with a dash, such as `1.2.0-rc-1`, becomes a pre-release.
+Pushing a tag builds nothing. As a spare way, GitHub Actions (`.github/workflows/release.yml`) can build a tag when
+started by hand: `gh workflow run release.yml --ref 1.1.0`. That build isn't notarized, so macOS blocks its first start
+until the user chooses Open Anyway in System Settings, Privacy & Security.
 
-These builds aren't notarized, so macOS blocks the first start until the user chooses Open Anyway in
-System Settings, Privacy & Security.
-
-## Build a notarized version by hand
+## Build a universal version without publishing
 
 This opens without a warning, and needs an Apple Developer Program membership.
 
