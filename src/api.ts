@@ -15,7 +15,6 @@ export type Group = {
 export type Summary = { size: number; files: number; denied: number; finishedAt: number; groups: Group[]; systemData: Part[] };
 export type Part = { name: string; detail: string; size: number; screen: string | null };
 export type AppInfo = { path: string; name: string; id: string; version: string; from: string; size: number };
-export type Installed = { apps: AppInfo[]; groups: Group[] };
 export type View = {
   id: number[]; name: string; path: string; kind: "folder" | "file" | "rest";
   size: number; files: number; ageDays: number | null; denied: boolean; children: View[];
@@ -63,7 +62,8 @@ export const findPhotos = async (library: boolean, onTick: (t: Tick) => void): P
   (isDemo ? (await demo()).photos(library) : invoke("find_photos", { library, onTick: ticks(onTick) }));
 export const getThumbnail = async (key: string): Promise<Blob> =>
   (isDemo ? (await demo()).thumbnail(key) : new Blob([await invoke<ArrayBuffer>("thumbnail", { key })], { type: "image/jpeg" }));
-export const listApps = async (): Promise<Installed> => (isDemo ? (await demo()).installed() : invoke("list_apps"));
+export const listApps = async (): Promise<AppInfo[]> => (isDemo ? (await demo()).apps() : invoke("list_apps"));
+export const findLeftovers = async (): Promise<Group[]> => (isDemo ? (await demo()).leftovers() : invoke("find_leftovers"));
 export const inspectApp = async (path: string): Promise<Group> => (isDemo ? (await demo()).inspect(path) : invoke("inspect_app", { path }));
 export const revealItem = async (key: string) => { if (!isDemo) await invoke("reveal_item", { key }); };
 export const hasFullDiskAccess = async (): Promise<boolean> => (isDemo ? false : invoke("full_disk_access"));

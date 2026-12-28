@@ -1,4 +1,4 @@
-import type { Installed, Part, Area, Group, Report, Risk, Step, Summary, Tick, View, Volume } from "./api";
+import type { AppInfo, Part, Area, Group, Report, Risk, Step, Summary, Tick, View, Volume } from "./api";
 
 const GB = 1e9;
 export const volume: Volume = { total: 994 * GB, free: 40 * GB };
@@ -101,15 +101,16 @@ export function thumbnail(key: string) {
     : `<rect width="120" height="80" fill="${b ? "#a9c9dc" : "#f0c9a0"}"/><circle cx="${74 + x}" cy="26" r="9" fill="#fff6e0"/><path d="M0 62 L${28 + x} 34 L${56 + x} 58 L${80 + x} 42 L120 64 V80 H0Z" fill="${b ? "#3f5f78" : "#5c7a6a"}"/>`;
   return new Blob([`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80" width="480" height="320">${art}</svg>`], { type: "image/svg+xml" });
 }
-export async function installed(): Promise<Installed> {
+export async function apps(): Promise<AppInfo[]> {
   await pause();
-  return {
-    apps: [["Studio", "Homebrew", 1.8], ["Notes", "App Store", 0.4], ["Chat", "Downloaded", 0.3]].map(([n, from, gb]) => ({ path: `/Applications/Sample ${n}.app`, name: `Sample ${n}`, id: `com.sample.${n}`, version: "3.2", from: String(from), size: Number(gb) * GB })),
-    groups: keep([
+  return [["Studio", "Homebrew", 1.8], ["Notes", "App Store", 0.4], ["Chat", "Downloaded", 0.3]].map(([n, from, gb]) => ({ path: `/Applications/Sample ${n}.app`, name: `Sample ${n}`, id: `com.sample.${n}`, version: "3.2", from: String(from), size: Number(gb) * GB }));
+}
+export async function leftovers() {
+  await pause();
+  return keep([
       { ...g("leftovers", "apps", "Leftovers", "Data from apps that are no longer installed", "Move to Trash", "personal", [["Library/Application Support/org.gone.tool", 1.4, 700]]) },
       { ...g("startup", "apps", "Broken startup items", "They try to start apps that were removed", "Move to Trash", "review", [["Library/LaunchAgents/com.gone.helper.plist", 0.000001, 700]]) },
-    ]),
-  };
+    ]);
 }
 export async function inspect(path: string): Promise<Group> {
   await pause();

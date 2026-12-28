@@ -55,7 +55,7 @@ export function Overview({ volume, scan, tick, error, scope, setScope, stale, on
           <Row key={a.screen} {...a} value={!scan ? "" : a.size ? bytes(a.size) : "None"} onClick={() => go(a.screen)} />
         ))}
         <Row name="Apps" text="Uninstall with stored data, leftovers, startup items" value="" onClick={() => go("apps")} />
-        <Row name="Photos" text="Duplicates, similar shots, screenshots" value="" onClick={() => go("photos")} />
+        <Row name="Photos" text="Similar shots, screenshots, large videos" value="" onClick={() => go("photos")} />
       </Card>
     </Page>
   );

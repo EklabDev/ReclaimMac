@@ -312,8 +312,10 @@ neutral surfaces and one accent colour. Colour carries meaning only in the stora
 
 Each phase ends with something usable.
 
-**Progress (27 Dec 2026):** phases 1 to 3 built. From phase 4, app caches, logs and Trash; from phase 5,
-large and old files. Still to do in phase 4: temporary files, System Data breakdown, email.
+**Progress (27 Dec 2026):** phases 1 to 7 built. Phase 8: permission guidance, entitlements and the release
+script are ready. Signing, notarization and testing on a second Mac need a Developer ID certificate, and
+automatic updates need a release host and signing key. Still to test by hand: the Photos library, whole-disk
+scans and removing startup items in `/Library`.
 
 | Phase | Deliver | Done when |
 |---|---|---|

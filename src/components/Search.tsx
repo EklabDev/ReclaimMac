@@ -16,7 +16,7 @@ export function Search({ found, start, onFound, title, text, label, none, onDeni
     try { onFound(await start(setTick)); } catch (e) { if (String(e) !== "cancelled") setError(String(e)); }
     setTick(null);
   };
-  if (tick) return <Empty title="Looking…" action={<Button onClick={() => void cancelScan()}>Stop</Button>}><span className="num">{count(tick.files)} files, {bytes(tick.bytes)} compared</span></Empty>;
+  if (tick) return <Empty title="Looking…" action={<Button onClick={() => void cancelScan()}>Stop</Button>}><span className="num">{count(tick.files)} files, {bytes(tick.bytes)} compared</span><br />If macOS asks for access, this continues once you answer.</Empty>;
   if (!found) return (
     <Empty title={error || title} action={<div className="flex gap-2">
       {error && onDenied && <Button onClick={onDenied}>Open Settings</Button>}<Button primary onClick={run}>{label}</Button></div>}>{text}</Empty>

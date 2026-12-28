@@ -1,6 +1,6 @@
 import { AppWindow, Code, Files, Gauge, History as Clock, Image, LayoutDashboard, SlidersHorizontal } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { cancelScan, getVolume, isDemo, startScan, type Report, type Group, type Installed, type Scope, type Summary, type Tick, type Volume } from "./api";
+import { cancelScan, getVolume, isDemo, startScan, type Report, type Group, type AppInfo, type Scope, type Summary, type Tick, type Volume } from "./api";
 import { Button, Empty, Page } from "./components/ui";
 import { bytes } from "./format";
 import { Cleanup } from "./screens/Cleanup";
@@ -31,7 +31,7 @@ export default function App() {
   const [stale, setStale] = useState(false);
   // Kept here so that switching screens doesn't lose a finished search.
   const [found, setFound] = useState<Record<string, Group[]>>({});
-  const [installed, setInstalled] = useState<Installed | null>(null);
+  const [installed, setInstalled] = useState<AppInfo[] | null>(null);
 
   const refresh = useCallback(() => getVolume().then(setVolume, (e) => setError(String(e))), []);
   useEffect(() => { void refresh(); }, [refresh]);
@@ -83,7 +83,7 @@ export default function App() {
               {tick ? "Results appear here when the scan finishes." : error ?? "Scanning only reads your files. It never changes them."}</Empty></Page>
           : screen === "map" ? <StorageMap key={scan!.finishedAt} stale={stale} />
           : screen === "history" ? <History />
-          : screen === "apps" ? <Apps installed={installed} setInstalled={setInstalled} onCleaned={cleaned} />
+          : screen === "apps" ? <Apps apps={installed} setApps={setInstalled} found={found} setFound={setFound} onCleaned={cleaned} />
           : screen === "photos" ? <Photos found={found} setFound={setFound} onCleaned={cleaned} />
           : screen === "files" ? <FilesScreen key={scan?.finishedAt} scan={scan} scanning={!!tick} onScan={run} found={found} setFound={setFound} onCleaned={cleaned} />
           : <Cleanup key={screen + scan!.finishedAt} area={screen} groups={scan!.groups.filter((g) => g.area === screen)} onCleaned={cleaned}>

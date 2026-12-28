@@ -15,8 +15,8 @@ export function AccessNotice() {
   return (
     <div className="mb-4 flex items-center justify-between gap-6 rounded-xl bg-raise px-5 py-3">
       <div>
-        <p className="font-medium">Mail, backups and Trash can't be read yet</p>
-        <p className="text-muted">Turn on Full Disk Access for ReclaimMac in System Settings, then reopen the app. It works without this, but totals will be low.</p>
+        <p className="font-medium">Give ReclaimMac Full Disk Access</p>
+        <p className="text-muted">Turn it on in System Settings, then reopen the app. Otherwise macOS asks folder by folder, and Mail, backups and Trash can't be read.</p>
       </div>
       <Button onClick={() => void openSettings("disk")}>Open Settings</Button>
     </div>

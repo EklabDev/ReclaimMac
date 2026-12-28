@@ -1,19 +1,27 @@
 import { useCallback, useEffect, useState } from "react";
-import { inspectApp, listApps, revealItem, type AppInfo, type Group, type Installed, type Report } from "../api";
+import { findLeftovers, inspectApp, listApps, revealItem, type AppInfo, type Group, type Report } from "../api";
 import { Review } from "../components/Review";
 import { Button, Card, Empty, Page, Segmented } from "../components/ui";
 import { bytes, homePath } from "../format";
 import { choose, GroupList, toggler } from "./Cleanup";
+import type { Found } from "./Files";
 
-export function Apps({ installed, setInstalled, onCleaned }: { installed: Installed | null; setInstalled: (i: Installed) => void; onCleaned: (r: Report) => void }) {
+export function Apps({ apps, setApps, found, setFound, onCleaned }: Found & { apps: AppInfo[] | null; setApps: (a: AppInfo[]) => void }) {
   const [tab, setTab] = useState<"apps" | "left">("apps");
   const [error, setError] = useState("");
-  const load = useCallback(() => listApps().then(setInstalled, (e) => setError(String(e))), [setInstalled]);
-  useEffect(() => { if (!installed) void load(); }, [installed, load]);
-  const done = (r: Report) => { onCleaned(r); void load(); };
+  const groups = found.leftovers;
+  const load = useCallback(() => void listApps().then(setApps, (e) => setError(String(e))), [setApps]);
+  useEffect(() => { if (!apps) load(); }, [apps, load]);
+  useEffect(() => {
+    if (tab === "left" && !groups) findLeftovers().then((g) => setFound((f) => ({ ...f, leftovers: g })), (e) => setError(String(e)));
+  }, [tab, groups, setFound]);
+  // An app that was just removed may have left something behind.
+  const done = (r: Report) => { onCleaned(r); setFound(({ leftovers: _, ...rest }) => rest); load(); };
   const tabs = <Segmented label="Show" value={tab} onChange={setTab} options={[["apps", "Installed"], ["left", "Leftovers"]]} />;
-  if (!installed) return <Page title="Apps" actions={tabs}><Empty title={error || "Looking at your apps…"} /></Page>;
-  return tab === "apps" ? <Uninstall apps={installed.apps} tabs={tabs} onDone={done} /> : <Leftovers groups={installed.groups} tabs={tabs} onDone={done} />;
+  if (tab === "apps" ? !apps : !groups) return (
+    <Page title="Apps" actions={tabs}><Empty title={error || (tab === "apps" ? "Looking at your apps…" : "Looking for leftovers…")}>{tab === "left" && "If macOS asks for access, this continues once you answer."}</Empty></Page>
+  );
+  return tab === "apps" ? <Uninstall apps={apps!} tabs={tabs} onDone={done} /> : <Leftovers groups={groups!} tabs={tabs} onDone={done} />;
 }
 
 function Uninstall({ apps, tabs, onDone }: { apps: AppInfo[]; tabs: React.ReactNode; onDone: (r: Report) => void }) {

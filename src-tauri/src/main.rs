@@ -273,23 +273,23 @@ async fn thumbnail(state: State<'_, AppState>, key: String) -> Result<tauri::ipc
     .ok_or_else(|| "No preview".into())
 }
 
-#[derive(Serialize)]
-struct Installed {
-    apps: Vec<App>,
-    groups: Vec<Group>,
+#[tauri::command]
+async fn list_apps(app: tauri::AppHandle) -> Result<Vec<App>, String> {
+    let env = Env::new(&home(&app)?);
+    tauri::async_runtime::spawn_blocking(move || cleanup::list_apps(&env)).await.map_err(|e| e.to_string())
 }
 
+/// Separate from the list of apps, because macOS may stop this one to ask for permission.
 #[tauri::command]
-async fn list_apps(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Installed, String> {
+async fn find_leftovers(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<Group>, String> {
     let env = Env::new(&home(&app)?);
-    let (apps, groups) = tauri::async_runtime::spawn_blocking(move || {
-        let groups: Vec<Group> = [cleanup::leftovers(&env), cleanup::startup_items(&env)].into_iter().flatten().collect();
-        (cleanup::list_apps(&env), groups)
+    let groups = tauri::async_runtime::spawn_blocking(move || {
+        [cleanup::leftovers(&env), cleanup::startup_items(&env)].into_iter().flatten().collect::<Vec<Group>>()
     })
     .await
     .map_err(|e| e.to_string())?;
     put(&state, groups.clone(), |g| matches!(g.key, "leftovers" | "startup"));
-    Ok(Installed { apps, groups })
+    Ok(groups)
 }
 
 /// The engine only accepts apps inside an Applications folder.
@@ -342,7 +342,7 @@ fn main() {
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             volume, start_scan, cancel_scan, storage_view, reveal, prepare_clean, run_clean, stop_clean, history, find_duplicates, find_photos, thumbnail,
-            list_apps, inspect_app, reveal_item, full_disk_access, open_settings
+            list_apps, find_leftovers, inspect_app, reveal_item, full_disk_access, open_settings
         ])
         .run(tauri::generate_context!())
         .expect("could not start ReclaimMac");
