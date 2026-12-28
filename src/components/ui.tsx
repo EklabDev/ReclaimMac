@@ -1,3 +1,4 @@
+import { Lock } from "lucide-react";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import type { Risk } from "../api";
 
@@ -52,6 +53,11 @@ export const Empty = ({ title, children, action }: { title: string; children?: R
     {action && <div className="mt-4">{action}</div>}
   </div>
 );
+
+export const ViewOnly = () => <span className="shrink-0 rounded-md border border-line px-1.5 text-[11px] text-muted">View only</span>;
+
+/** Stands where the checkbox would be, so a locked row doesn't look like a broken one. */
+export const Locked = () => <span className="grid w-[15px] shrink-0 place-items-center text-muted"><Lock size={12} aria-hidden /></span>;
 
 const RISK: Record<Risk, string> = { safe: "Safe", review: "Review", personal: "Personal" };
 export const RiskTag = ({ risk }: { risk: Risk }) => (

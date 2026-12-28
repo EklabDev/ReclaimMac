@@ -119,7 +119,8 @@ say so in the UI. If the tool is missing, offer the direct route separately; nev
 | CocoaPods | `pod cache clean --all` | |
 | Ollama | `ollama rm <model>` | Not on PATH here; also look inside the app |
 | DerivedData, `node_modules`, `.next`, `.venv`, `__pycache__` | No general command | Direct removal, with the checks below |
-| Gradle, Maven, Hugging Face, LM Studio, OpenShift Local, Android SDK | Show only in v1 | Confirm a safe route before enabling |
+| LM Studio, Hugging Face | Each model or dataset to Trash | Nothing preselected; skipped if in use |
+| Gradle, Maven, OpenShift Local, Android SDK | View only in v1 | Confirm a safe route before enabling |
 
 Command names for installed tools were checked against their local help; no cleanup was run.
 Exact behaviour gets tested on throwaway fixtures before a cleaner is enabled.

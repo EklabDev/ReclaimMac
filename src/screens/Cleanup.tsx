@@ -2,7 +2,7 @@ import { ChevronDown } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { revealItem, type Area, type Group, type Item, type Report } from "../api";
 import { Review } from "../components/Review";
-import { Button, Card, Empty, Page, RiskTag } from "../components/ui";
+import { Button, Card, Empty, Locked, Page, RiskTag, ViewOnly } from "../components/ui";
 import { age, bytes, homePath, plural } from "../format";
 
 const TEXT: Record<"developer" | "system" | "files", { title: string; sub: string }> = {
@@ -37,16 +37,19 @@ export function GroupList({ groups, picked, setPicked }: { groups: Group[] } & P
             const n = g.items.filter((i) => picked.has(i.key)).length;
             const can = usable(g);
             const unused = g.projects ? can.filter((i) => (i.ageDays ?? 0) >= UNUSED_DAYS) : [];
+            const locked = !can.length;
+            // When one reason covers every item, say it without making anyone open the row.
+            const why = locked && g.method && g.items.every((i) => i.blocked === g.items[0].blocked) ? g.items[0].blocked : null;
             const expanded = open === g.key;
             return (
               <div key={g.key}>
                 <div className="flex items-center gap-3.5 px-5 py-3">
-                  <input type="checkbox" aria-label={`Select ${g.name}`} disabled={!can.length} checked={n > 0 && n === can.length}
-                    ref={(el) => { if (el) el.indeterminate = n > 0 && n < can.length; }} onChange={(e) => toggle(can, e.target.checked)} />
+                  {locked ? <Locked /> : <input type="checkbox" aria-label={`Select ${g.name}`} checked={n > 0 && n === can.length}
+                    ref={(el) => { if (el) el.indeterminate = n > 0 && n < can.length; }} onChange={(e) => toggle(can, e.target.checked)} />}
                   <button type="button" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : g.key)} className="flex min-w-0 flex-1 items-center gap-4 text-left">
                     <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-2"><span className="text-[14px] font-medium">{g.name}</span><RiskTag risk={g.risk} /></span>
-                      <span className="block truncate text-muted">{g.detail}</span>
+                      <span className="flex items-center gap-2"><span className="text-[14px] font-medium">{g.name}</span><RiskTag risk={g.risk} />{locked && <ViewOnly />}</span>
+                      <span className={`block text-muted ${locked ? "" : "truncate"}`}>{why ?? g.detail}</span>
                     </span>
                     <span className="num shrink-0 text-[14px] font-medium">{bytes(g.size)}</span>
                     <ChevronDown size={15} aria-hidden className={`shrink-0 text-muted transition ${expanded ? "rotate-180" : ""}`} />
@@ -55,15 +58,15 @@ export function GroupList({ groups, picked, setPicked }: { groups: Group[] } & P
                 {expanded && (
                   <div className="border-t border-line bg-bg px-5 py-2.5">
                     <p className="flex items-baseline justify-between gap-4 pb-1.5 text-[12px] text-muted"><span>
-                      {plural(g.items.length, "item")}. {!g.method ? "Shown only, can't be selected." : /^(Direct|Move|Empty|Share)/.test(g.method) ? `${g.method}.` : <>Uses <code className="text-ink">{g.method}</code>.</>}
+                      {plural(g.items.length, "item")}. {locked ? "" : /^(Direct|Move|Empty|Share)/.test(g.method) ? `${g.method}.` : <>Uses <code className="text-ink">{g.method}</code>.</>}
                       {g.projects && " Age is time since the project was last edited."}</span>
                       {unused.length > 0 && <button type="button" onClick={() => toggle(unused, true)} className="shrink-0 text-accent hover:underline">Select {unused.length} unused for {UNUSED_DAYS}+ days</button>}
                     </p>
                     {g.items.slice(0, 500).map((i) => (
                       <div key={i.key} className="flex items-center gap-3 py-1">
-                        <input type="checkbox" aria-label={`Select ${i.label ?? i.path}`} disabled={!g.method || !!i.blocked} checked={picked.has(i.key)} onChange={(e) => toggle([i], e.target.checked)} />
+                        {!g.method || i.blocked ? <Locked /> : <input type="checkbox" aria-label={`Select ${i.label ?? i.path}`} checked={picked.has(i.key)} onChange={(e) => toggle([i], e.target.checked)} />}
                         <span className="min-w-0 flex-1">
-                          <span className="path block" title={i.path}>{i.label ?? homePath(i.path)}</span>
+                          <span className="flex items-center gap-2"><span className="path" title={i.path}>{i.label ?? homePath(i.path)}</span>{i.blocked && !locked && <ViewOnly />}</span>
                           {(i.blocked ?? i.note) && <span className="block text-[12px] text-muted">{i.blocked ?? i.note}</span>}
                         </span>
                         <span className="num w-20 shrink-0 text-right text-muted">{i.ageDays !== null && age(i.ageDays)}</span>

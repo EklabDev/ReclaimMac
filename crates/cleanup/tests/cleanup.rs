@@ -470,6 +470,43 @@ fn leftovers_and_startup_items_need_a_missing_app() {
     assert_eq!(s.items.iter().map(|i| i.label.as_deref().unwrap()).collect::<Vec<_>>(), ["gone"]);
 }
 
+#[test]
+fn downloaded_models_are_picked_one_by_one() {
+    let h = Home::new("models");
+    h.file(".lmstudio/models/org/one/a.safetensors", BIG);
+    h.file(".lmstudio/models/org/two/a.safetensors", BIG);
+    h.file(".lmstudio/models/org/loose.gguf", BIG);
+    h.file(".lmstudio/models/.hidden/x/a", BIG);
+    h.file(".lmstudio/conversations/chat.json", BIG);
+    h.file(".cache/huggingface/token", BIG);
+    h.file(".cache/huggingface/hub/.locks/models--org--bert/a", BIG);
+    h.file(".cache/huggingface/hub/version.txt", BIG);
+    h.file(".cache/huggingface/hub/models--org--bert/blobs/a", BIG);
+    h.file(".cache/huggingface/hub/datasets--org--set/blobs/a", BIG);
+    let g = h.find();
+    let names = |k: &str| {
+        let mut n: Vec<_> = group(&g, k).items.iter().map(|i| i.label.clone().unwrap()).collect();
+        n.sort();
+        n
+    };
+    assert_eq!(names("lmstudio"), ["org/one", "org/two"]);
+    assert_eq!(names("hf"), ["org/bert", "org/set"]);
+    assert!(["lmstudio", "hf"].iter().flat_map(|k| &group(&g, k).items).all(|i| !i.on && i.blocked.is_none()));
+
+    let keys = ["lmstudio:.lmstudio/models/org/one", "hf:.cache/huggingface/hub/models--org--bert"].map(String::from);
+    let plan = prepare(&g, &keys, false, &h.env()).unwrap();
+    assert!(plan.steps.iter().all(|s| !s.permanent && s.method == "Move to Trash"));
+    // Replaced by a link to somewhere else after the review.
+    let safe = h.file("Documents/keep/a", BIG);
+    for p in [".lmstudio/models/org/one", ".cache/huggingface/hub/models--org--bert"] {
+        fs::rename(h.0.join(p), h.0.join(p).with_extension("old")).unwrap();
+        symlink(safe.parent().unwrap(), h.0.join(p)).unwrap();
+    }
+    let r = execute(plan, &h.env(), &AtomicBool::new(false), |_, _| {});
+    assert!(r.results.iter().all(|r| r.status == Status::Skipped), "{:?}", r.results);
+    assert!(safe.exists());
+}
+
 /// A 24-bit BMP drawn from a function, which macOS can decode like any photo.
 fn picture(h: &Home, rel: &str, w: usize, hgt: usize, f: impl Fn(f32, f32) -> [u8; 3]) {
     let row = (w * 3).div_ceil(4) * 4;

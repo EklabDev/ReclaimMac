@@ -109,7 +109,7 @@ fn docker_items(g: &mut Group, df: Option<&str>) {
         items.push(match text("Type").as_str() {
             "Build Cache" => Item { note: Some("Rebuilt by your next docker build".into()), ..item("docker:build".into(), "Build cache".into(), spare, act("docker", &["builder", "prune", "--force"])) },
             "Images" => Item { note: Some("Every image no container uses, including ones you built".into()), ..item("docker:images".into(), "Unused images".into(), spare, act("docker", &["image", "prune", "--all", "--force"])) },
-            t @ ("Containers" | "Local Volumes") => Item { blocked: Some("Shown only. Can hold your data".into()), ..item(format!("docker:{t}"), t.replace("Local V", "V"), size, Act::None) },
+            t @ ("Containers" | "Local Volumes") => Item { blocked: Some("Can hold your data".into()), ..item(format!("docker:{t}"), t.replace("Local V", "V"), size, Act::None) },
             _ => continue,
         });
     }

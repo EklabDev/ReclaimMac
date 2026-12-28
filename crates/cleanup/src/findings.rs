@@ -1,6 +1,6 @@
 //! Recognises known storage in a finished scan. It only describes; it never acts.
 
-use crate::policy::{Bin, Kind};
+use crate::policy::{hugging_face, Bin, Kind};
 use scanner::{now, Node, Scan};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -139,17 +139,17 @@ static PLACES: &[(&str, Rule, &[&str])] = &[
     (".rustup/toolchains", dev("rustup", "Rust toolchains", "Projects that pin a version download it again", "rustup toolchain uninstall", Review), &[]),
     ("Library/Containers/com.docker.docker", dev("docker", "Docker", "Volumes and containers are shown, never cleaned", "docker prune", Personal), &[]),
     (".ollama/models", dev("ollama", "Ollama models", "Models you chose to download", "ollama rm", Personal), &[]),
-    (".lmstudio/models", dev("lmstudio", "LM Studio models", "Manage these in LM Studio", "", Personal), &[]),
-    (".crc", dev("crc", "OpenShift Local", "A virtual machine and its downloads. Shown only for now", "", Personal), &[]),
+    (".lmstudio/models", dev("lmstudio", "LM Studio models", "Models you chose to download", "Move to Trash", Personal), &[]),
+    (".crc", dev("crc", "OpenShift Local", "A virtual machine and its downloads. ReclaimMac can't clean this yet", "", Personal), &[]),
     ("Library/Android/sdk", dev("android", "Android SDK", "Manage versions in Android Studio", "", Review), &[]),
     (".cargo/registry", dev("cargo", "Cargo registry", "Cargo cleans this up itself", "", Review), &[]),
-    (".gradle", dev("gradle", "Gradle", "Shown only for now", "", Review), &[]),
-    (".m2", dev("maven", "Maven", "Shown only for now", "", Review), &[]),
+    (".gradle", dev("gradle", "Gradle", "ReclaimMac can't clean this yet", "", Review), &[]),
+    (".m2", dev("maven", "Maven", "ReclaimMac can't clean this yet", "", Review), &[]),
     ("Library/Containers/com.apple.mail/Data/Library/Mail Downloads", sys("mail", "Saved mail attachments", "Copies Mail made when you opened them. An edited copy may be the only one", "Move to Trash", Personal), &[]),
-    ("Library/Mail", sys("applemail", "Apple Mail", "In Mail: choose Mailbox, then Erase Deleted Items or Erase Junk Mail. This also removes them from the server", "", Personal), &[]),
+    ("Library/Mail", sys("applemail", "Apple Mail", "Deleting its files could damage your mail. In Mail, choose Mailbox, then Erase Deleted Items or Erase Junk Mail. This also removes them from the server", "", Personal), &[]),
     ("Library/Group Containers/UBF8T346G9.Office/Outlook", sys("outlook", "Outlook", "Can hold On My Computer mail that exists nowhere else. Clean it inside Outlook", "", Personal), &[]),
     ("Library/Application Support/MobileSync/Backup", sys("backup", "iPhone and iPad backups", "Older backups of your devices stored on this Mac", "Move to Trash", Personal), &[]),
-    (".cache/huggingface", dev("hf", "Hugging Face", "Models and datasets you downloaded", "", Personal), &[]),
+    (".cache/huggingface/hub", dev("hf", "Hugging Face", "Models and datasets you downloaded", "Move to Trash", Personal), &[]),
 ];
 
 const LARGE_MIN: u64 = 100_000_000;
@@ -244,6 +244,29 @@ impl Finder<'_> {
                         if bin == Bin::Backup {
                             item.label = backup_name(Path::new(&item.path));
                         }
+                        id.pop();
+                    }
+                }
+                "lmstudio" => {
+                    for (i, publisher) in c.children.iter().enumerate().filter(|(_, d)| d.is_dir && !d.name.starts_with('.')) {
+                        id.push(i);
+                        for (j, m) in publisher.children.iter().enumerate().filter(|(_, d)| d.is_dir && !d.name.starts_with('.')) {
+                            id.push(j);
+                            let name = format!("{}/{}", publisher.name, m.name);
+                            let rel = format!("{path}/{name}");
+                            self.add(rule, &rel, id, m, Act::Trash(Bin::LmStudio)).label = Some(name);
+                            id.pop();
+                        }
+                        id.pop();
+                    }
+                }
+                "hf" => {
+                    for (i, d) in c.children.iter().enumerate().filter(|(_, d)| d.is_dir) {
+                        let Some((kind, name)) = hugging_face(&d.name) else { continue };
+                        id.push(i);
+                        let item = self.add(rule, &format!("{path}/{}", d.name), id, d, Act::Trash(Bin::HuggingFace));
+                        item.label = Some(name);
+                        item.note = (kind != "models").then(|| if kind == "datasets" { "Dataset" } else { "Space" }.into());
                         id.pop();
                     }
                 }

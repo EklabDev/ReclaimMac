@@ -92,6 +92,10 @@ pub enum Bin {
     Download,
     /// Models left behind by an app that is gone.
     Ollama,
+    /// One model in LM Studio's folder: publisher, then model.
+    LmStudio,
+    /// One model or dataset in Hugging Face's download folder.
+    HuggingFace,
     MailDownload,
     Backup,
     /// Something an app stored in Library.
@@ -104,6 +108,12 @@ pub const APP_DATA: &[&str] = &[
     "Containers", "Group Containers", "Application Scripts",
 ];
 
+/// "models--org--name" is how Hugging Face stores org/name. Anything else in the folder is its own bookkeeping.
+pub fn hugging_face(folder: &str) -> Option<(&str, String)> {
+    let (kind, name) = folder.split_once("--")?;
+    (["models", "datasets", "spaces"].contains(&kind) && !name.is_empty()).then(|| (kind, name.replace("--", "/")))
+}
+
 pub fn allow_trash(bin: Bin, path: &Path, home: &Path) -> Result<Metadata, String> {
     let md = real(path, home)?;
     let rel = path.strip_prefix(home).unwrap();
@@ -113,6 +123,8 @@ pub fn allow_trash(bin: Bin, path: &Path, home: &Path) -> Result<Metadata, Strin
         Bin::File => file,
         Bin::Download => parent == Path::new("Downloads") || parent == Path::new("Desktop"),
         Bin::Ollama => rel == Path::new(".ollama/models"),
+        Bin::LmStudio => md.is_dir() && parent.parent() == Some(Path::new(".lmstudio/models")) && !rel.components().skip(2).any(|c| c.as_os_str().to_string_lossy().starts_with('.')),
+        Bin::HuggingFace => md.is_dir() && parent == Path::new(".cache/huggingface/hub") && rel.file_name().and_then(|n| n.to_str()).is_some_and(|n| hugging_face(n).is_some()),
         Bin::MailDownload => parent == Path::new("Library/Containers/com.apple.mail/Data/Library/Mail Downloads"),
         Bin::AppData => {
             let name = rel.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
