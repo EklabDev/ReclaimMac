@@ -44,12 +44,13 @@ export function Review({ picked, onClose, onDone }: { picked: Picked[]; onClose:
         <p className="num text-muted">{at + 1} of {steps?.length}. Some tools take a few minutes.</p>
       </> : <>
         <h2 id="review" className="text-[17px] font-semibold">{onlyTrash ? `Move ${bytes(total)} to Trash?` : `Reclaim up to ${bytes(total)}?`}</h2>
-        <p className="mt-1 text-muted">{onlyTrash ? "Space comes back when you empty Trash." : "Tools keep what's still needed, so the real figure is often smaller. Anything in use is skipped."}</p>
+        <p className="mt-1 text-muted">{onlyTrash ? "Space comes back when you empty Trash." : `${picked.some((p) => isCommand(p.group.method)) ? "Tools keep what's still needed, so the real figure is often smaller. " : ""}Anything in use is skipped.`}</p>
         <ul className="my-5 max-h-72 divide-y divide-line overflow-y-auto border-y border-line">
           {picked.map(({ group: g, size, count }) => (
             <li key={g.key} className="flex items-baseline justify-between gap-4 py-2.5">
               <div className="min-w-0">
                 <p>{g.name}{count > 1 && <span className="num text-muted">, {plural(count, "item")}</span>}</p>
+                {count === 1 && steps && <p className="path text-[12px]">{homePath(steps.find((s) => s.group === g.name)?.label ?? "")}</p>}
                 <p className="text-[12px] text-muted">
                   {isCommand(g.method) ? <>Runs <code className="text-ink">{g.method}</code></> : g.method}
                   {g.method === "Move to Trash" ? "" : ", permanent"}

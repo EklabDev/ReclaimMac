@@ -53,7 +53,7 @@ editing the Photos library's files directly, or removing anything macOS protects
 ## 3. Architecture
 
 - **Shell:** Tauri 2. **Core:** Rust. **UI:** React, TypeScript, Vite, Tailwind.
-- **Storage:** SQLite for scan results, hash cache and cleanup history.
+- **Storage:** scan results stay in memory. History is a plain text file, one clean-up per line.
 - **Treemap:** `d3-hierarchy` for layout, drawn as buttons so keyboard and VoiceOver work. Rust sends one level at a time,
   with small items grouped as "Other", so the UI never holds millions of files.
 
@@ -71,6 +71,10 @@ crates/
   photos/                image matching, Photos library access
   executor/              the only crate allowed to change the disk
 ```
+
+> **As built:** `core`, `cleaners` and `executor` became one crate, `crates/cleanup`. Its `findings` and
+> `probe` modules only read, `policy` decides what may be touched, and `engine` is the only module that
+> changes the disk. The sketch below was the starting point.
 
 Each cleaner implements one interface, so adding a tool is a small, separate change:
 
@@ -99,7 +103,7 @@ say so in the UI. If the tool is missing, offer the direct route separately; nev
 
 | Tool | Command | Notes |
 |---|---|---|
-| Cargo projects | `cargo clean --manifest-path … --profile dev` | `--dry-run` gives a preview. Release is a separate choice: it can contain finished installers |
+| Cargo projects | `cargo clean --manifest-path … --profile dev` | `--dry-run` gives a preview. Release is a separate choice, and finished installers are kept. `target/<platform>` is emptied directly, because `cargo clean --release --target` empties the main folder instead |
 | Cargo registry | None in installed stable help | Cargo manages old entries itself; show only in v1 |
 | Rust toolchains | `rustup toolchain uninstall <name>` | Never the default or one pinned by a project |
 | npm | `npm cache verify`, or `npm cache clean --force` | Old `npx` installs: `npm cache npx rm <key>` |
@@ -307,6 +311,9 @@ neutral surfaces and one accent colour. Colour carries meaning only in the stora
 ## 9. Build order
 
 Each phase ends with something usable.
+
+**Progress (27 Dec 2026):** phases 1 to 3 built. From phase 4, app caches, logs and Trash; from phase 5,
+large and old files. Still to do in phase 4: temporary files, System Data breakdown, email.
 
 | Phase | Deliver | Done when |
 |---|---|---|
