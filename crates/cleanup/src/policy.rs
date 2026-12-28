@@ -15,6 +15,7 @@ pub enum Kind {
     Cache,
     Log,
     TrashItem,
+    Temp,
 }
 
 impl Kind {
@@ -43,13 +44,15 @@ impl Kind {
             Kind::DerivedData => rel == Path::new("Library/Developer/Xcode/DerivedData"),
             Kind::Cache => parent == Path::new("Library/Caches") && !name.starts_with("com.apple.") && name != "CloudKit",
             Kind::Log => parent == Path::new("Library/Logs"),
+            Kind::Temp => parent == Path::new("") && !name.starts_with("com.apple."),
             Kind::TrashItem => parent == Path::new(".Trash"),
         }
     }
 
-    pub fn allow(self, path: &Path, home: &Path) -> Result<Metadata, String> {
-        let md = real(path, home)?;
-        if !self.place(path.strip_prefix(home).map_err(|_| "Outside your home folder")?) {
+    /// `base` is the home folder, or the temporary folder for `Temp`.
+    pub fn allow(self, path: &Path, base: &Path) -> Result<Metadata, String> {
+        let md = real(path, base)?;
+        if !self.place(path.strip_prefix(base).map_err(|_| "Outside your home folder")?) {
             return Err("This location is protected".into());
         }
         self.evidence(path)?;
@@ -81,12 +84,31 @@ pub fn real(path: &Path, home: &Path) -> Result<Metadata, String> {
     Ok(md)
 }
 
-/// Large personal files, or a model folder whose app is gone. Nothing else goes to Trash.
-pub fn allow_trash(path: &Path, home: &Path) -> Result<Metadata, String> {
+/// The kinds of thing that may go to Trash.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Bin {
+    /// A personal file outside Library and hidden folders.
+    File,
+    Download,
+    /// Models left behind by an app that is gone.
+    Ollama,
+    MailDownload,
+    Backup,
+}
+
+pub fn allow_trash(bin: Bin, path: &Path, home: &Path) -> Result<Metadata, String> {
     let md = real(path, home)?;
     let rel = path.strip_prefix(home).unwrap();
     let file = md.is_file() && !rel.starts_with("Library") && !rel.to_string_lossy().split('/').any(|p| p.starts_with('.'));
-    if file || rel == Path::new(".ollama/models") {
+    let parent = rel.parent().unwrap_or(Path::new(""));
+    let ok = match bin {
+        Bin::File => file,
+        Bin::Download => parent == Path::new("Downloads") || parent == Path::new("Desktop"),
+        Bin::Ollama => rel == Path::new(".ollama/models"),
+        Bin::MailDownload => parent == Path::new("Library/Containers/com.apple.mail/Data/Library/Mail Downloads"),
+        Bin::Backup => parent == Path::new("Library/Application Support/MobileSync/Backup"),
+    };
+    if ok {
         Ok(md)
     } else {
         Err("This location is protected".into())

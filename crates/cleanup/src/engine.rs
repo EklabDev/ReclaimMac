@@ -1,7 +1,7 @@
 //! Carries out a reviewed plan. The only module that changes the disk.
 
 use crate::findings::{Act, Group};
-use crate::policy::{allow_cargo, allow_trash, real, Kind, OpenFiles};
+use crate::policy::{allow_cargo, allow_trash, real, Bin, Kind, OpenFiles};
 use crate::Env;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, Metadata};
@@ -72,7 +72,8 @@ fn identity(md: &Metadata) -> Identity {
 }
 
 /// Resolves the keys the user ticked against what was found. Unknown or blocked keys are refused.
-pub fn prepare(groups: &[Group], keys: &[String], env: &Env) -> Result<Plan, String> {
+/// `share` turns duplicates into copies that share storage instead of moving them to Trash.
+pub fn prepare(groups: &[Group], keys: &[String], share: bool, env: &Env) -> Result<Plan, String> {
     let mut steps = Vec::new();
     for key in keys {
         let (g, i) = groups.iter().find_map(|g| g.items.iter().find(|i| i.key == *key).map(|i| (g, i))).ok_or("Something you picked is no longer there. Scan again.")?;
@@ -81,21 +82,32 @@ pub fn prepare(groups: &[Group], keys: &[String], env: &Env) -> Result<Plan, Str
         }
         let path = PathBuf::from(&i.path);
         let identity = match i.act {
-            Act::Remove(_) | Act::Trash => real(&path, &env.home).ok().map(|m| identity(&m)),
+            Act::Remove(Kind::Temp) => real(&path, &env.temp).ok().map(|m| identity(&m)),
+            Act::Remove(_) | Act::Trash(_) | Act::Copy(_) => real(&path, &env.home).ok().map(|m| identity(&m)),
             _ => None,
         };
+        let act = match &i.act {
+            Act::Copy(all) => {
+                let picked = |p: &Path| g.items.iter().any(|o| keys.contains(&o.key) && Path::new(&o.path) == p);
+                let keep = all.iter().find(|p| !picked(p)).ok_or("Keep at least one copy of each file")?;
+                Act::Duplicate { keep: keep.clone(), share }
+            }
+            a => a.clone(),
+        };
         steps.push(Step {
-            key: key.clone(), act: i.act.clone(), path, identity,
+            permanent: !matches!(act, Act::Trash(_) | Act::Duplicate { .. }),
+            key: key.clone(), path, identity,
             group: g.name.into(),
             label: i.label.clone().unwrap_or_else(|| i.path.clone()),
-            method: match &i.act {
+            method: match &act {
                 Act::Tool { tool, args } => format!("{tool} {}", args.join(" ")),
-                Act::Trash => "Move to Trash".into(),
+                Act::Trash(_) | Act::Duplicate { share: false, .. } => "Move to Trash".into(),
+                Act::Duplicate { .. } => "Share storage".into(),
                 Act::Cargo { triple: Some(_), .. } => "Direct removal".into(),
                 _ => g.method.into(),
             },
             size: i.size,
-            permanent: i.act != Act::Trash,
+            act,
         });
     }
     Ok(Plan { steps })
@@ -135,7 +147,7 @@ pub fn execute(plan: Plan, env: &Env, stop: &AtomicBool, mut on_step: impl FnMut
             Err(Stop::Skip(d)) => (Status::Skipped, d),
             Err(Stop::Fail(d)) => (Status::Failed, d),
         };
-        if status == Status::Done && s.act == Act::Trash {
+        if status == Status::Done && matches!(s.act, Act::Trash(_) | Act::Duplicate { share: false, .. }) {
             trashed += s.size;
         }
         results.push(StepResult { key: s.key.clone(), group: s.group.clone(), label: s.label.clone(), method: s.method.clone(), status, detail });
@@ -159,8 +171,10 @@ impl Run<'_> {
             Act::Tool { tool, args } => self.tool(tool, args.clone()),
             Act::Cargo { target, triple, release } => self.cargo(target, triple.as_deref(), *release),
             Act::Remove(kind) => self.remove(s, *kind),
-            Act::Trash => {
-                let md = skip(allow_trash(&s.path, &self.env.home))?;
+            Act::Copy(_) => Err(Stop::Skip("Nothing to do".into())),
+            Act::Duplicate { keep, share } => self.duplicate(s, keep, *share),
+            Act::Trash(bin) => {
+                let md = skip(allow_trash(*bin, &s.path, &self.env.home))?;
                 same(s, &md)?;
                 skip(self.open_files()?.check(&s.path, None))?;
                 to_trash(&s.path).map_err(Stop::Fail)?;
@@ -175,8 +189,12 @@ impl Run<'_> {
     }
 
     fn remove(&mut self, s: &Step, kind: Kind) -> Outcome {
-        let md = skip(kind.allow(&s.path, &self.env.home))?;
+        let base = if kind == Kind::Temp { &self.env.temp } else { &self.env.home };
+        let md = skip(kind.allow(&s.path, base))?;
         same(s, &md)?;
+        if kind == Kind::Temp && !crate::system::is_old_temp(&s.path) {
+            return Err(Stop::Skip("Used in the last 3 days".into()));
+        }
         let project = matches!(kind, Kind::NodeModules | Kind::Next | Kind::Venv).then(|| s.path.parent()).flatten();
         if kind == Kind::Log {
             let open = self.open_files()?;
@@ -187,6 +205,24 @@ impl Run<'_> {
         // remove_dir_all never follows symlinks out of the folder.
         let r = if md.is_dir() { fs::remove_dir_all(&s.path) } else { fs::remove_file(&s.path) };
         r.map(|_| "Removed".into()).map_err(|e| Stop::Fail(format!("Partly removed or refused: {e}")))
+    }
+
+    /// The copy that stays is compared byte for byte before the other one goes.
+    fn duplicate(&mut self, s: &Step, keep: &Path, share: bool) -> Outcome {
+        let md = skip(allow_trash(Bin::File, &s.path, &self.env.home))?;
+        same(s, &md)?;
+        let kept = skip(allow_trash(Bin::File, keep, &self.env.home)).map_err(|_| Stop::Skip("The copy to keep is gone".into()))?;
+        if (kept.dev(), kept.ino()) == (md.dev(), md.ino()) || !crate::duplicates::identical(&s.path, keep) {
+            return Err(Stop::Skip("The copies are no longer identical".into()));
+        }
+        skip(self.open_files()?.check(&s.path, None))?;
+        if share {
+            crate::duplicates::share_storage(keep, &s.path).map_err(|e| Stop::Fail(format!("Left as it was: {e}")))?;
+            Ok(format!("Now shares storage with {}", keep.display()))
+        } else {
+            to_trash(&s.path).map_err(Stop::Fail)?;
+            Ok(format!("Moved to Trash. Kept {}", keep.display()))
+        }
     }
 
     fn cargo(&mut self, target: &Path, triple: Option<&str>, release: bool) -> Outcome {

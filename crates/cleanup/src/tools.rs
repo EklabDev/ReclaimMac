@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 pub struct Env {
     pub home: PathBuf,
     pub bins: Vec<PathBuf>,
+    /// This user's temporary folder.
+    pub temp: PathBuf,
 }
 
 pub struct Output {
@@ -41,7 +43,8 @@ impl Env {
             "/opt/homebrew/bin", "/usr/local/bin", "/usr/local/go/bin", "/Applications/Docker.app/Contents/Resources/bin",
             "/Applications/Ollama.app/Contents/Resources", "/usr/bin", "/bin", "/usr/sbin", "/sbin",
         ].map(PathBuf::from));
-        Env { home: home.into(), bins }
+        let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap_or_default();
+        Env { home: home.into(), bins, temp }
     }
 
     pub fn find(&self, tool: &str) -> Option<PathBuf> {

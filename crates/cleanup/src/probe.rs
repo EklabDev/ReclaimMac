@@ -51,8 +51,8 @@ fn act(tool: &'static str, args: &[&str]) -> Act {
     Act::Tool { tool, args: args.iter().map(|a| a.to_string()).collect() }
 }
 
-fn item(key: String, label: String, size: u64, act: Act) -> Item {
-    Item { key, id: None, path: String::new(), label: Some(label), size, age_days: None, note: None, blocked: None, act }
+pub(crate) fn item(key: String, label: String, size: u64, act: Act) -> Item {
+    Item { key, id: None, path: String::new(), label: Some(label), size, age_days: None, note: None, blocked: None, set: None, on: false, act }
 }
 
 fn label_devices(g: &mut Group, json: Option<&str>) {
@@ -136,7 +136,7 @@ fn ollama_items(g: &mut Group, list: Option<&str>, env: &Env) {
     let app = [env.home.join("Applications/Ollama.app"), "/Applications/Ollama.app".into()].iter().any(|p| p.exists());
     if env.find("ollama").is_none() && !app {
         for i in &mut g.items {
-            i.act = Act::Trash;
+            i.act = Act::Trash(crate::policy::Bin::Ollama);
             i.blocked = None;
             i.note = Some("Ollama isn't installed, so this moves the folder to Trash".into());
         }

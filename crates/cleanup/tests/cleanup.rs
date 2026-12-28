@@ -1,6 +1,6 @@
 //! Destructive tests. Everything happens inside a temporary folder that stands in for home.
 
-use cleanup::{execute, findings, history, prepare, probe, Area, Env, Group, Report, Status};
+use cleanup::{duplicates, execute, findings, history, prepare, probe, temporary, Area, Env, Group, Report, Status};
 use scanner::Progress;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -37,7 +37,7 @@ impl Home {
         fs::read_to_string(self.0.join("calls")).unwrap_or_default()
     }
     fn env(&self) -> Env {
-        Env { home: self.0.clone(), bins: vec![self.0.join("fakebin"), "/bin".into()] }
+        Env { home: self.0.clone(), bins: vec![self.0.join("fakebin"), "/bin".into()], temp: self.0.join("tmp") }
     }
     fn find(&self) -> Vec<Group> {
         let s = scanner::scan(&self.0, &Progress::default()).unwrap();
@@ -45,7 +45,7 @@ impl Home {
     }
     fn clean(&self, groups: &[Group], keys: &[&str]) -> Report {
         let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
-        let plan = prepare(groups, &keys, &self.env()).unwrap();
+        let plan = prepare(groups, &keys, false, &self.env()).unwrap();
         execute(plan, &self.env(), &AtomicBool::new(false), |_, _| {})
     }
 }
@@ -117,7 +117,7 @@ fn unknown_and_blocked_keys_are_refused() {
     h.file("Library/Caches/com.apple.thing/x", BIG);
     let g = h.find();
     for key in ["caches:Library/Caches/com.apple.thing", "caches:../../etc", "node:Documents"] {
-        assert!(prepare(&g, &[key.into()], &h.env()).is_err(), "{key}");
+        assert!(prepare(&g, &[key.into()], false, &h.env()).is_err(), "{key}");
     }
 }
 
@@ -129,7 +129,7 @@ fn anything_changed_since_review_is_skipped() {
     h.file("Library/Caches/b/x", BIG);
     let g = h.find();
     let keys = ["node:code/web/node_modules", "caches:Library/Caches/a", "caches:Library/Caches/b"].map(String::from);
-    let plan = prepare(&g, &keys, &h.env()).unwrap();
+    let plan = prepare(&g, &keys, false, &h.env()).unwrap();
     // The project vanished, one cache was replaced, and the other became a link to real data.
     fs::remove_file(h.0.join("code/web/package.json")).unwrap();
     fs::rename(h.0.join("Library/Caches/a"), h.0.join("old-a")).unwrap();
@@ -164,7 +164,7 @@ fn stopping_leaves_the_rest_alone() {
     h.file("Library/Caches/a/x", BIG);
     h.file("Library/Caches/b/x", BIG);
     let g = h.find();
-    let plan = prepare(&g, &["caches:Library/Caches/a".into(), "caches:Library/Caches/b".into()], &h.env()).unwrap();
+    let plan = prepare(&g, &["caches:Library/Caches/a".into(), "caches:Library/Caches/b".into()], false, &h.env()).unwrap();
     let stop = AtomicBool::new(false);
     let r = execute(plan, &h.env(), &stop, |_, _| stop.store(true, std::sync::atomic::Ordering::Relaxed));
     assert_eq!(r.results.iter().map(|r| r.status).collect::<Vec<_>>(), [Status::Done, Status::Skipped]);
@@ -245,9 +245,9 @@ fn cargo_clean_keeps_installers_and_everything_else() {
     let shot = h.file("code/demo/target/screens/a.png", 10);
     let g = h.find();
     assert!(group(&g, "rust-release").items.iter().any(|i| i.note.is_some()));
-    let env = Env { home: h.0.clone(), bins: vec![cargo.parent().unwrap().into(), "/usr/bin".into(), "/bin".into()] };
+    let env = Env { home: h.0.clone(), bins: vec![cargo.parent().unwrap().into(), "/usr/bin".into(), "/bin".into()], temp: h.0.join("tmp") };
     let keys = ["rust:code/demo/target/debug", "rust-release:code/demo/target/release", "rust-release:code/demo/target/aarch64-apple-darwin/release"].map(String::from);
-    let r = execute(prepare(&g, &keys, &env).unwrap(), &env, &AtomicBool::new(false), |_, _| {});
+    let r = execute(prepare(&g, &keys, false, &env).unwrap(), &env, &AtomicBool::new(false), |_, _| {});
     assert!(r.results.iter().all(|r| r.status == Status::Done), "{r:?}");
     for gone in ["target/debug/pad", "target/release/pad", "target/aarch64-apple-darwin/release/pad", "target/.reclaimmac-keep"] {
         assert!(!project.join(gone).exists(), "{gone}");
@@ -294,4 +294,86 @@ fn cleaning_one_platform_leaves_the_main_build_alone() {
     assert_eq!(r.results[0].status, Status::Done, "{r:?}");
     assert!(!pad.exists() && dmg.exists() && main.exists());
     assert_eq!(h.calls(), "", "cargo would empty the wrong folder");
+}
+
+#[test]
+fn only_stale_temporary_files_go() {
+    let h = Home::new("temp");
+    h.file("tmp/old/deep/x", BIG);
+    h.file("tmp/mixed/old", BIG);
+    h.file("tmp/mixed/new", BIG);
+    h.file("tmp/com.apple.thing/x", BIG);
+    for f in ["tmp/old/deep/x", "tmp/mixed/old", "tmp/com.apple.thing/x"] {
+        h.age(f, 10);
+    }
+    let g = vec![temporary(&h.env()).unwrap()];
+    assert_eq!(g[0].items.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), ["temp:old"]);
+    let keys = ["temp:old".to_string()];
+    // Something starts using it between review and clean.
+    let plan = prepare(&g, &keys, false, &h.env()).unwrap();
+    h.file("tmp/old/deep/fresh", 1);
+    let run = |p| execute(p, &h.env(), &AtomicBool::new(false), |_, _| {}).results[0].status;
+    assert_eq!(run(plan), Status::Skipped);
+    h.age("tmp/old/deep/fresh", 9);
+    assert_eq!(run(prepare(&g, &keys, false, &h.env()).unwrap()), Status::Done);
+    assert!(!h.0.join("tmp/old").exists() && h.0.join("tmp/mixed/old").exists());
+}
+
+fn copies(h: &Home) -> Vec<Group> {
+    vec![duplicates(&h.env(), &Progress::default()).unwrap()]
+}
+
+#[test]
+fn duplicates_compare_content_and_skip_projects() {
+    let h = Home::new("dups");
+    h.file("Documents/a.bin", BIG);
+    h.file("Desktop/b.bin", BIG);
+    let mut near = vec![7u8; BIG];
+    near[BIG / 2] = 8; // same size, same start and end
+    fs::write(h.file("Documents/near.bin", 1), near).unwrap();
+    h.file("code/app/.git/HEAD", 1);
+    h.file("code/app/asset.bin", BIG);
+    h.file("Library/x.bin", BIG);
+    let g = copies(&h);
+    let mut names: Vec<_> = g[0].items.iter().map(|i| i.path.rsplit('/').next().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["a.bin", "b.bin"]);
+    assert!(g[0].items.iter().all(|i| !i.on));
+    let all: Vec<String> = g[0].items.iter().map(|i| i.key.clone()).collect();
+    assert!(prepare(&g, &all, true, &h.env()).is_err(), "one copy must stay");
+}
+
+#[test]
+fn sharing_storage_keeps_both_files() {
+    use std::os::unix::fs::MetadataExt;
+    let h = Home::new("share");
+    let a = h.file("Documents/a.bin", BIG);
+    let b = h.file("Documents/b.bin", BIG);
+    h.age("Documents/b.bin", 40);
+    fs::set_permissions(&b, fs::Permissions::from_mode(0o600)).unwrap();
+    let before = fs::metadata(&b).unwrap();
+    let g = copies(&h);
+    let key = g[0].items.iter().find(|i| i.path.ends_with("b.bin")).unwrap().key.clone();
+    let r = execute(prepare(&g, &[key.clone()], true, &h.env()).unwrap(), &h.env(), &AtomicBool::new(false), |_, _| {});
+    assert_eq!(r.results[0].status, Status::Done, "{r:?}");
+    let after = fs::metadata(&b).unwrap();
+    assert_eq!((after.mtime(), after.mode()), (before.mtime(), before.mode()));
+    assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
+    assert_eq!(fs::read_dir(h.0.join("Documents")).unwrap().count(), 2, "no temporary file left");
+    // They now share storage, so there is nothing more to gain.
+    assert!(duplicates(&h.env(), &Progress::default()).unwrap().items.is_empty());
+}
+
+#[test]
+fn a_copy_that_changed_is_left_alone() {
+    let h = Home::new("dupchange");
+    let a = h.file("Documents/a.bin", BIG);
+    let b = h.file("Documents/b.bin", BIG);
+    let g = copies(&h);
+    let key = g[0].items.iter().find(|i| i.path.ends_with("b.bin")).unwrap().key.clone();
+    let plan = prepare(&g, &[key], true, &h.env()).unwrap();
+    fs::write(&a, vec![1u8; BIG]).unwrap(); // the copy that would have stayed
+    let r = execute(plan, &h.env(), &AtomicBool::new(false), |_, _| {});
+    assert_eq!(r.results[0].status, Status::Skipped, "{r:?}");
+    assert_eq!(fs::read(&b).unwrap(), vec![7u8; BIG]);
 }

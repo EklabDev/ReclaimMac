@@ -1,6 +1,6 @@
 //! Recognises known storage in a finished scan. It only describes; it never acts.
 
-use crate::policy::Kind;
+use crate::policy::{Bin, Kind};
 use scanner::{now, Node, Scan};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,8 @@ pub enum Area {
     Developer,
     System,
     Files,
+    Photos,
+    Apps,
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Debug)]
@@ -30,7 +32,11 @@ pub enum Act {
     Tool { tool: &'static str, args: Vec<String> },
     Cargo { target: PathBuf, triple: Option<String>, release: bool },
     Remove(Kind),
-    Trash,
+    Trash(Bin),
+    /// One of several identical files. Holds every copy, so one can always be kept.
+    Copy(Vec<PathBuf>),
+    /// A chosen copy, and the identical file that stays.
+    Duplicate { keep: PathBuf, share: bool },
 }
 
 #[derive(Serialize, Debug, Clone)]
@@ -48,6 +54,10 @@ pub struct Item {
     pub note: Option<String>,
     /// Why this item can't be selected.
     pub blocked: Option<String>,
+    /// Items with the same set belong side by side: copies of one file, or similar photos.
+    pub set: Option<String>,
+    /// Ticked to begin with.
+    pub on: bool,
     #[serde(skip)]
     pub act: Act,
 }
@@ -91,6 +101,10 @@ pub(crate) const fn dev(key: &'static str, name: &'static str, detail: &'static 
     Rule { key, area: Area::Developer, name, detail, method, risk }
 }
 
+const fn sys(key: &'static str, name: &'static str, detail: &'static str, method: &'static str, risk: Risk) -> Rule {
+    Rule { key, area: Area::System, name, detail, method, risk }
+}
+
 use Risk::*;
 static RUST: Rule = dev("rust", "Rust debug builds", "Rebuilt the next time you compile", "cargo clean --profile dev", Review);
 static RUST_RELEASE: Rule = dev("rust-release", "Rust release builds", "Finished installers in release/bundle are kept", "cargo clean --release", Review);
@@ -100,6 +114,8 @@ static VENV: Rule = dev("venv", "Python environments", "Recreated from each proj
 static CACHES: Rule = Rule { key: "caches", area: Area::System, name: "App caches", detail: "Apps rebuild these. Apps that are open are skipped", method: "Direct removal", risk: Safe };
 static LOGS: Rule = Rule { key: "logs", area: Area::System, name: "App logs and crash reports", detail: "Removes entries older than 7 days", method: "Direct removal", risk: Safe };
 static TRASH: Rule = Rule { key: "trash", area: Area::System, name: "Trash", detail: "Already deleted, still using space", method: "Empty from Trash", risk: Personal };
+static INSTALLERS: Rule = Rule { key: "installers", area: Area::Files, name: "Installers", detail: "Disk images and packages in Downloads and on the Desktop", method: "Move to Trash", risk: Review };
+static DOWNLOADS: Rule = Rule { key: "downloads", area: Area::Files, name: "Old downloads", detail: "In Downloads and unchanged for 3 months", method: "Move to Trash", risk: Personal };
 static LARGE: Rule = Rule { key: "large", area: Area::Files, name: "Large and old files", detail: "Over 100 MB and unchanged for 6 months", method: "Move to Trash", risk: Personal };
 
 /// Paths inside the home folder, with the command that cleans each.
@@ -123,6 +139,10 @@ static PLACES: &[(&str, Rule, &[&str])] = &[
     (".cargo/registry", dev("cargo", "Cargo registry", "Cargo cleans this up itself", "", Review), &[]),
     (".gradle", dev("gradle", "Gradle", "Shown only for now", "", Review), &[]),
     (".m2", dev("maven", "Maven", "Shown only for now", "", Review), &[]),
+    ("Library/Containers/com.apple.mail/Data/Library/Mail Downloads", sys("mail", "Saved mail attachments", "Copies Mail made when you opened them. An edited copy may be the only one", "Move to Trash", Personal), &[]),
+    ("Library/Mail", sys("applemail", "Apple Mail", "In Mail: choose Mailbox, then Erase Deleted Items or Erase Junk Mail. This also removes them from the server", "", Personal), &[]),
+    ("Library/Group Containers/UBF8T346G9.Office/Outlook", sys("outlook", "Outlook", "Can hold On My Computer mail that exists nowhere else. Clean it inside Outlook", "", Personal), &[]),
+    ("Library/Application Support/MobileSync/Backup", sys("backup", "iPhone and iPad backups", "Older backups of your devices stored on this Mac", "Move to Trash", Personal), &[]),
     (".cache/huggingface", dev("hf", "Hugging Face", "Models and datasets you downloaded", "", Personal), &[]),
 ];
 
@@ -157,6 +177,9 @@ pub(crate) fn tidy(groups: &mut [Group]) {
     for g in groups.iter_mut() {
         g.size = g.items.iter().map(|i| i.size).sum();
         g.items.sort_by_key(|i| std::cmp::Reverse(i.size));
+        if g.risk == Safe {
+            g.items.iter_mut().for_each(|i| i.on = i.blocked.is_none() && i.act != Act::None);
+        }
     }
     groups.sort_by_key(|g| std::cmp::Reverse(g.size));
 }
@@ -178,6 +201,8 @@ impl Finder<'_> {
             age_days: n.age_days(self.now),
             note: None,
             blocked: (act == Act::None && !rule.method.is_empty()).then(|| "Can't be cleaned here".into()),
+            set: None,
+            on: false,
             act,
         });
         g.items.last_mut().unwrap()
@@ -205,6 +230,17 @@ impl Finder<'_> {
                         id.pop();
                     }
                 }
+                "mail" | "backup" => {
+                    let bin = if rule.key == "mail" { Bin::MailDownload } else { Bin::Backup };
+                    for (i, d) in c.children.iter().enumerate() {
+                        id.push(i);
+                        let item = self.add(rule, &format!("{path}/{}", d.name), id, d, Act::Trash(bin));
+                        if bin == Bin::Backup {
+                            item.label = backup_name(Path::new(&item.path));
+                        }
+                        id.pop();
+                    }
+                }
                 "xcode" => { self.add(rule, path, id, c, Act::Remove(Kind::DerivedData)); }
                 _ => {
                     let act = cmd.split_first().map_or(Act::None, |(tool, args)| Act::Tool { tool, args: args.iter().map(|a| a.to_string()).collect() });
@@ -222,6 +258,14 @@ impl Finder<'_> {
                 return true;
             }
             "Library/Logs" => { self.add(&LOGS, path, id, c, Act::Remove(Kind::Log)); return true; }
+            "Downloads" | "Desktop" if [".dmg", ".pkg", ".mpkg", ".xip", ".iso"].iter().any(|e| c.name.to_lowercase().ends_with(e)) => {
+                self.add(&INSTALLERS, path, id, c, Act::Trash(Bin::Download));
+                return true;
+            }
+            "Downloads" if !c.name.starts_with('.') && c.age_days(self.now).is_some_and(|d| d >= 90) => {
+                self.add(&DOWNLOADS, path, id, c, Act::Trash(Bin::Download));
+                return true;
+            }
             ".Trash" => { self.add(&TRASH, path, id, c, Act::Remove(Kind::TrashItem)); return true; }
             _ => {}
         }
@@ -231,7 +275,7 @@ impl Finder<'_> {
         let hidden = path.split('/').any(|p| p.starts_with('.'));
         if !c.is_dir {
             if !hidden && c.size >= LARGE_MIN && c.age_days(self.now).is_some_and(|d| d >= OLD_DAYS) {
-                self.add(&LARGE, path, id, c, Act::Trash);
+                self.add(&LARGE, path, id, c, Act::Trash(Bin::File));
             }
             return true;
         }
@@ -296,7 +340,16 @@ impl Finder<'_> {
     }
 }
 
+/// "Edward's iPhone, 12 Mar 2025", from the backup's own description.
+fn backup_name(path: &Path) -> Option<String> {
+    let info = plist::Value::from_file(path.join("Info.plist")).ok()?;
+    let d = info.as_dictionary()?;
+    let name = d.get("Device Name")?.as_string()?;
+    let date = d.get("Last Backup Date").and_then(|d| d.as_date()).map(|d| d.to_xml_format());
+    Some(date.and_then(|d| d.get(..10).map(|d| format!("{name}, backed up {d}"))).unwrap_or_else(|| name.into()))
+}
+
 /// Packages look like one file in Finder, so their insides are not listed.
-fn is_package(name: &str) -> bool {
+pub(crate) fn is_package(name: &str) -> bool {
     [".app", ".photoslibrary", ".sparsebundle", ".xcarchive"].iter().any(|e| name.ends_with(e))
 }
