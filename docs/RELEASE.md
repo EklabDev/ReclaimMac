@@ -4,7 +4,7 @@
 
 1. Set the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, run `cargo check`, commit and push.
    A version with a dash, such as `1.2.0-rc-1`, becomes a pre-release.
-2. Run EKLab's `release-tauri.sh ReclaimMac` on a Mac that has the Developer ID certificate. It tests, builds for Apple
+2. Run `scripts/release.sh` on a Mac that has the Developer ID certificate. It tests, builds for Apple
    silicon, signs and notarizes the app, makes the tag, and puts the disk image on the release page.
 
 Pushing a tag builds nothing. As a spare way, GitHub Actions (`.github/workflows/release.yml`) can build a tag when
@@ -20,7 +20,7 @@ This opens without a warning, and needs an Apple Developer Program membership.
    Keep it outside this repository.
 3. Add the Intel target once: `rustup target add x86_64-apple-darwin`
 4. Set the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`.
-5. Set `APPLE_SIGNING_IDENTITY`, `APPLE_API_ISSUER`, `APPLE_API_KEY` and `APPLE_API_KEY_PATH`, then run `scripts/release.sh`.
+5. Set `APPLE_SIGNING_IDENTITY`, `APPLE_API_ISSUER`, `APPLE_API_KEY` and `APPLE_API_KEY_PATH`, then run `scripts/build-universal.sh`.
 
 ## Check on a Mac that has never had the app
 
